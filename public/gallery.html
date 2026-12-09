@@ -1,0 +1,85 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<title>Wedding Album</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<main class="wide">
+  <h1>The Wedding Album</h1>
+  <p class="sub" id="sub">Loading…</p>
+  <p id="back" class="hidden"><a class="btn light small" id="backLink" href="#">← Add more photos</a></p>
+  <div id="grid" class="grid"></div>
+</main>
+
+<div id="lb" class="lightbox hidden">
+  <button class="close" aria-label="Close">×</button>
+  <button class="nav prev" aria-label="Previous">‹</button>
+  <img id="lbImg" alt="">
+  <button class="nav next" aria-label="Next">›</button>
+  <div class="bar"><span id="lbWho"></span><a id="lbDl" class="btn small light" href="#">Download</a></div>
+</div>
+
+<script>
+const t = new URLSearchParams(location.search).get("t") || "";
+const q = t ? "&t=" + encodeURIComponent(t) : "";
+const $ = (id) => document.getElementById(id);
+let photos = [], cur = 0;
+
+(async function () {
+  const r = await fetch("/api/gallery?t=" + encodeURIComponent(t));
+  const d = await r.json().catch(() => ({}));
+  if (!r.ok) { $("sub").textContent = d.error || "Please use the link you were sent."; return; }
+  photos = d.photos;
+  if (t) { $("backLink").href = "/u/" + encodeURIComponent(t); $("back").classList.remove("hidden"); }
+  const people = new Set(photos.map((p) => p.guest)).size;
+  $("sub").textContent = photos.length
+    ? `${photos.length} photos from ${people} guest${people === 1 ? "" : "s"} · celebrating ${d.couple}`
+    : "No photos yet — check back soon!";
+  const grid = $("grid");
+  photos.forEach((p, i) => {
+    const tile = document.createElement("div");
+    tile.className = "tile";
+    tile.innerHTML = `<img loading="lazy" src="/photo/${p.id}?size=thumb${q}" alt=""><div class="who"></div>`;
+    tile.querySelector(".who").textContent = p.guest;
+    tile.onclick = () => open(i);
+    grid.appendChild(tile);
+  });
+})();
+
+function open(i) {
+  cur = (i + photos.length) % photos.length;
+  const p = photos[cur];
+  $("lbImg").src = `/photo/${p.id}?size=thumb${q}`;            // instant preview…
+  const full = new Image();
+  full.onload = () => { if (photos[cur] === p) $("lbImg").src = full.src; };
+  full.src = `/photo/${p.id}?size=full${q}`;                    // …then sharp version
+  $("lbWho").textContent = "📷 " + p.guest + (p.caption ? " — " + p.caption : "");
+  $("lbDl").href = `/photo/${p.id}?dl=1${q}`;
+  $("lb").classList.remove("hidden");
+}
+const close = () => $("lb").classList.add("hidden");
+document.querySelector("#lb .close").onclick = close;
+document.querySelector("#lb .prev").onclick = () => open(cur - 1);
+document.querySelector("#lb .next").onclick = () => open(cur + 1);
+$("lb").addEventListener("click", (e) => { if (e.target.id === "lb") close(); });
+document.addEventListener("keydown", (e) => {
+  if ($("lb").classList.contains("hidden")) return;
+  if (e.key === "Escape") close();
+  if (e.key === "ArrowLeft") open(cur - 1);
+  if (e.key === "ArrowRight") open(cur + 1);
+});
+// swipe on phones
+let sx = null;
+$("lb").addEventListener("touchstart", (e) => (sx = e.touches[0].clientX), { passive: true });
+$("lb").addEventListener("touchend", (e) => {
+  if (sx === null) return;
+  const dx = e.changedTouches[0].clientX - sx; sx = null;
+  if (Math.abs(dx) > 50) open(cur + (dx < 0 ? 1 : -1));
+});
+</script>
+</body>
+</html>

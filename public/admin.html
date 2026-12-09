@@ -1,0 +1,329 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<title>Album Admin</title>
+<link rel="stylesheet" href="/style.css">
+<script src="/vendor/xlsx.full.min.js"></script>
+<script src="/vendor/jszip.min.js"></script>
+</head>
+<body>
+<main class="wide">
+  <!-- Sign in -->
+  <div id="login" class="card hidden" style="max-width:420px;margin:60px auto">
+    <h1>Album Admin</h1>
+    <p class="sub">Enter the admin password.</p>
+    <input id="key" type="password" autocomplete="current-password">
+    <p id="loginErr" class="err"></p>
+    <button class="btn big" id="loginBtn">Sign in</button>
+  </div>
+
+  <div id="app" class="hidden">
+    <div class="row" style="justify-content:space-between">
+      <h1>Album Admin</h1>
+      <div class="row"><a class="btn small light" href="/gallery" target="_blank">View album</a>
+        <button class="btn small light" id="logout">Sign out</button></div>
+    </div>
+    <div id="stats" class="stats"></div>
+
+    <div class="tabs">
+      <button data-tab="guests" class="on">Guests &amp; Invites</button>
+      <button data-tab="review">Review <span id="pendingN"></span></button>
+      <button data-tab="approved">Approved</button>
+      <button data-tab="download">Download</button>
+    </div>
+
+    <!-- GUESTS -->
+    <section id="tab-guests">
+      <div class="card">
+        <h2 style="margin-top:0">1. Import guest list</h2>
+        <p class="muted">Choose the filled-in <b>Wedding Guest List.xlsx</b> (or a CSV with Name, Email, Mobile Number columns).
+          Re-importing is safe — guests already on the list are skipped.</p>
+        <input type="file" id="xlsx" accept=".xlsx,.xls,.csv">
+        <p id="importMsg" class="muted"></p>
+      </div>
+
+      <div class="card">
+        <h2 style="margin-top:0">2. Message</h2>
+        <p class="muted">Use <code>{first}</code> for the guest's first name and <code>{link}</code> for their personal link.</p>
+        <input type="text" id="subject" placeholder="Email subject">
+        <div style="height:8px"></div>
+        <textarea id="msg"></textarea>
+        <p class="muted">Saved on this device automatically.</p>
+      </div>
+
+      <div class="card">
+        <div class="row" style="justify-content:space-between">
+          <h2 style="margin:0">3. Send invites</h2>
+          <div class="row">
+            <label class="muted"><input type="checkbox" id="unsentOnly"> Not yet sent only</label>
+            <button class="btn small light" id="csv">Export links (CSV)</button>
+          </div>
+        </div>
+        <p class="muted">On your iPhone, tap <b>Text</b> — Messages opens with the message ready; just hit Send.
+          <b>Email</b> opens your mail app the same way. Each guest is marked sent when you tap.</p>
+        <table class="guests"><thead><tr><th>Guest</th><th class="hide-sm">Contact</th><th>Photos</th><th></th></tr></thead>
+          <tbody id="guestRows"></tbody></table>
+      </div>
+    </section>
+
+    <!-- REVIEW -->
+    <section id="tab-review" class="hidden">
+      <p class="muted">Tap photos to select them, then approve or hide. Approved photos appear in the shared album.</p>
+      <div class="row" style="margin:10px 0">
+        <button class="btn small" id="approveSel">Approve selected</button>
+        <button class="btn small light" id="rejectSel">Hide selected</button>
+        <button class="btn small light" id="selAll">Select all</button>
+        <button class="btn small light" id="viewRejected">Show hidden photos</button>
+      </div>
+      <div id="reviewGrid" class="grid"></div>
+    </section>
+
+    <!-- APPROVED -->
+    <section id="tab-approved" class="hidden">
+      <p class="muted">Tap to select, then move back to review if needed.</p>
+      <div class="row" style="margin:10px 0"><button class="btn small light" id="unapprove">Move selected back to review</button></div>
+      <div id="approvedGrid" class="grid"></div>
+    </section>
+
+    <!-- DOWNLOAD -->
+    <section id="tab-download" class="hidden">
+      <div class="card">
+        <h2 style="margin-top:0">Download the album</h2>
+        <p class="muted">Downloads approved photos as ZIP files (60 photos per file so phones and browsers don't run
+          out of memory). Files are named in the order photos were taken, with the guest's name — ready for a photo-book service.</p>
+        <label class="muted"><input type="checkbox" id="dlAll"> Include photos still waiting for review</label>
+        <div style="height:10px"></div>
+        <button class="btn" id="dlBtn">Download ZIP files</button>
+        <p id="dlMsg" class="muted"></p>
+      </div>
+    </section>
+  </div>
+</main>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const api = async (path, opts = {}) => {
+  const r = await fetch(path, { credentials: "same-origin", headers: { "content-type": "application/json" }, ...opts });
+  const d = await r.json().catch(() => ({}));
+  if (r.status === 401 && !path.endsWith("/login")) { showLogin(); throw new Error("signed out"); }
+  if (!r.ok) throw new Error(d.error || "Request failed");
+  return d;
+};
+let data = { guests: [], siteUrl: location.origin, couple: "" };
+
+const DEFAULT_SUBJECT = "Your photos from the wedding";
+const DEFAULT_MSG =
+  "Hi {first}! Thank you for celebrating with us. We're putting together a family album from the photos guests took — " +
+  "we'd love yours! Tap your personal link to add them (no app or sign-in needed):\n{link}\n\nThank you!";
+$("subject").value = localStorage.getItem("wa_subject") || DEFAULT_SUBJECT;
+$("msg").value = localStorage.getItem("wa_msg") || DEFAULT_MSG;
+$("subject").oninput = () => localStorage.setItem("wa_subject", $("subject").value);
+$("msg").oninput = () => localStorage.setItem("wa_msg", $("msg").value);
+
+// ---------- auth ----------
+function showLogin() { $("app").classList.add("hidden"); $("login").classList.remove("hidden"); }
+$("loginBtn").onclick = async () => {
+  $("loginErr").textContent = "";
+  try { await api("/api/admin/login", { method: "POST", body: JSON.stringify({ key: $("key").value }) }); start(); }
+  catch (e) { $("loginErr").textContent = e.message; }
+};
+$("key").onkeydown = (e) => e.key === "Enter" && $("loginBtn").click();
+$("logout").onclick = async () => { await fetch("/api/admin/logout"); showLogin(); };
+
+async function start() {
+  try { await loadGuests(); } catch (_) { return; }
+  $("login").classList.add("hidden"); $("app").classList.remove("hidden");
+  loadStats();
+}
+start();
+
+async function loadStats() {
+  const s = await api("/api/admin/stats");
+  const box = (n, l) => `<div class="stat"><b>${n}</b><span>${l}</span></div>`;
+  $("stats").innerHTML = box(s.guests, "Guests") + box(s.sent, "Invited") + box(s.contributors, "Contributors") +
+    box(s.pending, "To review") + box(s.approved, "In album");
+  $("pendingN").textContent = s.pending ? `(${s.pending})` : "";
+}
+
+// ---------- tabs ----------
+document.querySelectorAll(".tabs button").forEach((b) => b.onclick = () => {
+  document.querySelectorAll(".tabs button").forEach((x) => x.classList.toggle("on", x === b));
+  ["guests", "review", "approved", "download"].forEach((t) => $("tab-" + t).classList.toggle("hidden", t !== b.dataset.tab));
+  if (b.dataset.tab === "review") loadReview("pending");
+  if (b.dataset.tab === "approved") loadGrid("approved", $("approvedGrid"));
+});
+
+// ---------- guests ----------
+async function loadGuests() { data = await api("/api/admin/guests"); renderGuests(); }
+
+const linkFor = (g) => `${data.siteUrl || location.origin}/u/${g.token}`;
+const firstName = (name) => name.split(/\s*(?:&|\band\b)\s*|\s+/)[0];
+const fill = (tpl, g) => tpl.replaceAll("{first}", firstName(g.name)).replaceAll("{link}", linkFor(g)).replaceAll("{name}", g.name);
+const isApple = /iPhone|iPad|Macintosh/.test(navigator.userAgent);
+function smsNumber(p) {
+  let d = (p || "").replace(/[^\d+]/g, "");
+  if (/^\d{10}$/.test(d)) d = "+1" + d;           // assume US/Canada for 10-digit numbers
+  else if (/^1\d{10}$/.test(d)) d = "+" + d;
+  return d;
+}
+
+function renderGuests() {
+  const rows = $("guestRows");
+  rows.innerHTML = "";
+  const list = data.guests.filter((g) => !$("unsentOnly").checked || !g.sent_at);
+  if (!list.length) { rows.innerHTML = `<tr><td colspan="4" class="muted">No guests yet — import your list above.</td></tr>`; return; }
+  for (const g of list) {
+    const tr = document.createElement("tr");
+    const contact = [g.email, g.phone].filter(Boolean).join("<br>");
+    tr.innerHTML = `
+      <td><b></b><br>${g.sent_at ? '<span class="pill ok">Sent</span>' : '<span class="pill">Not sent</span>'}</td>
+      <td class="hide-sm muted">${escapeHtml(contact).replaceAll("&lt;br&gt;", "<br>")}</td>
+      <td>${g.photos || 0}</td>
+      <td><div class="row"></div></td>`;
+    tr.querySelector("b").textContent = g.name;
+    const btns = tr.querySelector(".row");
+    if (g.phone) btns.append(button("Text", () => {
+      const body = encodeURIComponent(fill($("msg").value, g));
+      markSent(g);
+      location.href = `sms:${smsNumber(g.phone)}${isApple ? "&" : "?"}body=${body}`;
+    }));
+    if (g.email) btns.append(button("Email", () => {
+      markSent(g);
+      location.href = `mailto:${encodeURIComponent(g.email)}?subject=${encodeURIComponent($("subject").value)}&body=${encodeURIComponent(fill($("msg").value, g))}`;
+    }));
+    btns.append(button("Copy link", async (b) => {
+      await navigator.clipboard.writeText(linkFor(g)); b.textContent = "Copied ✓";
+    }, true));
+    if (!g.photos) btns.append(button("Remove", async () => {
+      if (!confirm(`Remove ${g.name} from the list?`)) return;
+      await api(`/api/admin/guests/${g.token}/delete`, { method: "POST" }); loadGuests(); loadStats();
+    }, true));
+    rows.appendChild(tr);
+  }
+}
+function button(label, fn, light) {
+  const b = document.createElement("button");
+  b.className = "btn small" + (light ? " light" : "");
+  b.textContent = label; b.onclick = () => fn(b);
+  return b;
+}
+async function markSent(g) {
+  if (g.sent_at) return;
+  g.sent_at = new Date().toISOString();
+  api(`/api/admin/guests/${g.token}/sent`, { method: "POST" }).then(loadStats);
+  setTimeout(renderGuests, 500);
+}
+$("unsentOnly").onchange = renderGuests;
+function escapeHtml(s) { return s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c])); }
+
+$("csv").onclick = () => {
+  const esc = (v) => `"${(v || "").toString().replaceAll('"', '""')}"`;
+  const lines = [["Name", "Email", "Mobile Number", "Contact By", "Link", "Sent"].join(",")]
+    .concat(data.guests.map((g) => [g.name, g.email, g.phone, g.contact_by, linkFor(g), g.sent_at ? "Yes" : ""].map(esc).join(",")));
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([lines.join("\r\n")], { type: "text/csv" }));
+  a.download = "Wedding Guest Links.csv"; a.click();
+};
+
+// Import xlsx/csv: finds the header row containing "Name" anywhere in the first 20 rows
+$("xlsx").onchange = async (e) => {
+  const file = e.target.files[0]; if (!file) return;
+  $("importMsg").textContent = "Reading…";
+  try {
+    const wb = XLSX.read(await file.arrayBuffer(), { type: "array" });
+    const sheet = wb.Sheets["Guests"] || wb.Sheets[wb.SheetNames[0]];
+    const rows = XLSX.utils.sheet_to_json(sheet, { header: 1, defval: "", raw: false });
+    const hi = rows.slice(0, 20).findIndex((r) => r.some((c) => /^\s*(guest\s*)?name\s*$/i.test(c)));
+    if (hi < 0) throw new Error("Couldn't find a 'Name' column.");
+    const h = rows[hi].map((c) => c.toString().trim().toLowerCase());
+    const col = (re) => h.findIndex((c) => re.test(c));
+    const ci = { name: col(/name/), email: col(/e-?mail/), phone: col(/mobile|phone|cell|text/),
+                 contactBy: col(/contact\s*by/), notes: col(/note/) };
+    const guests = rows.slice(hi + 1).map((r) => ({
+      name: r[ci.name], email: ci.email >= 0 ? r[ci.email] : "", phone: ci.phone >= 0 ? r[ci.phone] : "",
+      contactBy: ci.contactBy >= 0 ? r[ci.contactBy] : "", notes: ci.notes >= 0 ? r[ci.notes] : "",
+    })).filter((g) => g.name && g.name.toString().trim() && !/example\.com$/i.test(g.email || ""));
+    if (!guests.length) throw new Error("No guest rows found under the header.");
+    const res = await api("/api/admin/guests", { method: "POST", body: JSON.stringify({ guests }) });
+    $("importMsg").textContent = `Added ${res.added} guest${res.added === 1 ? "" : "s"}` + (res.skipped ? `, skipped ${res.skipped} already on the list.` : ".");
+    await loadGuests(); loadStats();
+  } catch (err) { $("importMsg").innerHTML = `<span class="err">${escapeHtml(err.message)}</span>`; }
+  e.target.value = "";
+};
+
+// ---------- review / approved grids ----------
+let reviewStatus = "pending";
+async function loadReview(status) {
+  reviewStatus = status;
+  $("viewRejected").textContent = status === "pending" ? "Show hidden photos" : "Back to photos to review";
+  await loadGrid(status, $("reviewGrid"));
+}
+$("viewRejected").onclick = () => loadReview(reviewStatus === "pending" ? "rejected" : "pending");
+
+async function loadGrid(status, grid) {
+  const { photos } = await api("/api/admin/photos?status=" + status);
+  grid.innerHTML = photos.length ? "" : `<p class="muted">Nothing here right now.</p>`;
+  for (const p of photos) {
+    const tile = document.createElement("div");
+    tile.className = "tile"; tile.dataset.id = p.id;
+    tile.innerHTML = `<img loading="lazy" src="/photo/${p.id}?size=thumb" alt=""><div class="who"></div>`;
+    tile.querySelector(".who").textContent = p.guest;
+    tile.onclick = () => tile.classList.toggle("sel");
+    tile.ondblclick = () => window.open(`/photo/${p.id}`, "_blank");
+    grid.appendChild(tile);
+  }
+}
+const selected = (grid) => [...grid.querySelectorAll(".tile.sel")].map((t) => t.dataset.id);
+async function setStatus(ids, status) {
+  if (!ids.length) return alert("Tap some photos to select them first.");
+  await api("/api/admin/photos/status", { method: "POST", body: JSON.stringify({ ids, status }) });
+  loadStats();
+}
+$("selAll").onclick = () => {
+  const tiles = [...$("reviewGrid").querySelectorAll(".tile")];
+  const all = tiles.every((t) => t.classList.contains("sel"));
+  tiles.forEach((t) => t.classList.toggle("sel", !all));
+};
+$("approveSel").onclick = async () => { await setStatus(selected($("reviewGrid")), "approved"); loadReview(reviewStatus); };
+$("rejectSel").onclick = async () => { await setStatus(selected($("reviewGrid")), "rejected"); loadReview(reviewStatus); };
+$("unapprove").onclick = async () => { await setStatus(selected($("approvedGrid")), "pending"); loadGrid("approved", $("approvedGrid")); };
+
+// ---------- download ----------
+$("dlBtn").onclick = async () => {
+  const btn = $("dlBtn"); btn.disabled = true;
+  try {
+    let { photos } = await api("/api/admin/photos?status=approved");
+    if ($("dlAll").checked) photos = photos.concat((await api("/api/admin/photos?status=pending")).photos)
+      .sort((a, b) => (a.taken_at || a.uploaded_at).localeCompare(b.taken_at || b.uploaded_at));
+    if (!photos.length) { $("dlMsg").textContent = "No photos to download yet."; return; }
+    const PER = 60, parts = Math.ceil(photos.length / PER);
+    for (let part = 0; part < parts; part++) {
+      const zip = new JSZip();
+      const chunk = photos.slice(part * PER, (part + 1) * PER);
+      for (let i = 0; i < chunk.length; i++) {
+        const p = chunk[i], n = part * PER + i + 1;
+        $("dlMsg").textContent = `Part ${part + 1} of ${parts}: photo ${n} of ${photos.length}…`;
+        const blob = await (await fetch(`/photo/${p.id}`)).blob();
+        const date = (p.taken_at || p.uploaded_at || "").slice(0, 10);
+        const who = p.guest.replace(/[^\w &-]+/g, "").trim();
+        const ext = p.r2_key.split(".").pop();
+        zip.file(`${String(n).padStart(4, "0")} ${date} ${who}.${ext}`, blob);
+      }
+      $("dlMsg").textContent = `Zipping part ${part + 1} of ${parts}…`;
+      const out = await zip.generateAsync({ type: "blob" });
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(out);
+      a.download = `Wedding Album part ${part + 1} of ${parts}.zip`;
+      a.click();
+      await new Promise((r) => setTimeout(r, 1500));
+    }
+    $("dlMsg").textContent = `Done — ${photos.length} photos in ${parts} ZIP file${parts === 1 ? "" : "s"}.`;
+  } catch (e) { $("dlMsg").textContent = e.message; }
+  finally { btn.disabled = false; }
+};
+</script>
+</body>
+</html>

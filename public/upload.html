@@ -1,0 +1,200 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<title>Share your wedding photos</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<main>
+  <div id="bad" class="card center hidden">
+    <h1>Hmm…</h1>
+    <p id="badMsg" class="sub"></p>
+  </div>
+
+  <div id="app" class="hidden">
+    <h1 id="hello">Hi!</h1>
+    <p class="sub">Thank you for celebrating with <span id="couple"></span>. We'd love the photos you took —
+      every snapshot helps us build a family album of the day.</p>
+
+    <div class="card">
+      <label class="btn big" for="pick">📷&nbsp; Choose photos</label>
+      <input id="pick" type="file" accept="image/*" multiple class="hidden">
+      <p class="muted center" style="margin:10px 0 0">You can select many at once. Keep this page open until the
+        checkmarks appear.</p>
+      <div id="summary" class="center hidden" style="margin-top:14px;font-weight:600"></div>
+      <div id="queue" class="queue"></div>
+    </div>
+
+    <p class="muted center" id="mine"></p>
+    <p class="center"><a id="galleryLink" class="btn light" href="#">See the album so far</a></p>
+    <p class="muted center">Photos appear in the album once they've been reviewed.</p>
+  </div>
+</main>
+
+<script>
+const token = location.pathname.split("/")[2] || "";
+const $ = (id) => document.getElementById(id);
+const MAX_SIDE = 4000, THUMB_SIDE = 600;
+let myCount = 0, done = 0, failed = 0, total = 0;
+
+(async function init() {
+  const r = await fetch("/api/me?t=" + encodeURIComponent(token));
+  const d = await r.json().catch(() => ({}));
+  if (!r.ok) { $("badMsg").textContent = d.error || "This link isn't valid."; $("bad").classList.remove("hidden"); return; }
+  $("hello").textContent = "Hi " + d.name.split(/\s|&/)[0] + "!";
+  $("couple").textContent = d.couple;
+  myCount = d.myCount; showMine();
+  $("galleryLink").href = "/gallery?t=" + encodeURIComponent(token);
+  $("app").classList.remove("hidden");
+})();
+
+function showMine() {
+  $("mine").textContent = myCount ? `You've shared ${myCount} photo${myCount === 1 ? "" : "s"} — thank you!` : "";
+}
+
+$("pick").addEventListener("change", (e) => {
+  const files = [...e.target.files];
+  e.target.value = "";
+  files.forEach(enqueue);
+});
+
+const waiting = [];
+let active = 0;
+function enqueue(file) {
+  total++;
+  const el = document.createElement("div");
+  el.className = "qitem";
+  el.innerHTML = '<div class="badge">…</div><div class="bar"></div>';
+  $("queue").appendChild(el);
+  waiting.push({ file, el });
+  updateSummary();
+  pump();
+}
+function pump() {
+  while (active < 2 && waiting.length) {
+    const job = waiting.shift();
+    active++;
+    processAndUpload(job).finally(() => { active--; updateSummary(); pump(); });
+  }
+}
+function updateSummary() {
+  const s = $("summary");
+  s.classList.remove("hidden");
+  if (done + failed < total) s.textContent = `Uploading ${done + failed + 1} of ${total}…`;
+  else s.textContent = failed ? `${done} uploaded, ${failed} didn't go through — tap ✕ to retry.` : `All ${done} uploaded. Thank you! 🎉`;
+}
+
+async function processAndUpload({ file, el }) {
+  const badge = el.querySelector(".badge"), bar = el.querySelector(".bar");
+  try {
+    const takenAt = await readExifDate(file).catch(() => null);
+    let full = file, thumb = null, width = null, height = null;
+    try {
+      const bmp = await createImageBitmap(file);
+      width = bmp.width; height = bmp.height;
+      const thumbBlob = await draw(bmp, THUMB_SIDE, 0.8);
+      thumb = thumbBlob;
+      const isSmallJpeg = file.type === "image/jpeg" && Math.max(width, height) <= MAX_SIDE && file.size < 12e6;
+      if (!isSmallJpeg) {
+        full = await draw(bmp, MAX_SIDE, 0.9);
+        const s = Math.min(1, MAX_SIDE / Math.max(width, height));
+        width = Math.round(width * s); height = Math.round(height * s);
+      }
+      bmp.close && bmp.close();
+    } catch (_) { /* browser can't decode (rare) — send the original file */ }
+
+    if (thumb) {
+      const img = document.createElement("img");
+      img.src = URL.createObjectURL(thumb);
+      el.prepend(img);
+    }
+
+    const fd = new FormData();
+    fd.append("full", full, (file.name || "photo").replace(/\.\w+$/, "") + (full === file ? "" : ".jpg"));
+    if (thumb) fd.append("thumb", thumb, "thumb.jpg");
+    if (width) fd.append("width", width);
+    if (height) fd.append("height", height);
+    if (takenAt) fd.append("takenAt", takenAt);
+
+    await send(fd, (p) => (bar.style.width = Math.round(p * 100) + "%"));
+    el.classList.add("done"); badge.textContent = "✓";
+    done++; myCount++; showMine();
+  } catch (err) {
+    el.classList.add("fail"); badge.textContent = "✕"; failed++;
+    el.title = err.message;
+    el.onclick = () => {           // tap to retry
+      el.remove(); failed--; total--; enqueue(file);
+    };
+  }
+}
+
+function draw(bmp, maxSide, quality) {
+  const s = Math.min(1, maxSide / Math.max(bmp.width, bmp.height));
+  const c = document.createElement("canvas");
+  c.width = Math.round(bmp.width * s); c.height = Math.round(bmp.height * s);
+  c.getContext("2d").drawImage(bmp, 0, 0, c.width, c.height);
+  return new Promise((res, rej) => c.toBlob((b) => (b ? res(b) : rej(new Error("encode failed"))), "image/jpeg", quality));
+}
+
+function send(fd, onProgress, attempt = 1) {
+  return new Promise((resolve, reject) => {
+    const x = new XMLHttpRequest();
+    x.open("POST", "/api/upload?t=" + encodeURIComponent(token));
+    x.upload.onprogress = (e) => e.lengthComputable && onProgress(e.loaded / e.total);
+    x.onload = () => {
+      if (x.status >= 200 && x.status < 300) return resolve();
+      let msg = "Upload failed"; try { msg = JSON.parse(x.responseText).error || msg; } catch (_) {}
+      if (x.status >= 500 && attempt < 3) return setTimeout(() => send(fd, onProgress, attempt + 1).then(resolve, reject), 1500 * attempt);
+      reject(new Error(msg));
+    };
+    x.onerror = () => attempt < 3
+      ? setTimeout(() => send(fd, onProgress, attempt + 1).then(resolve, reject), 2000 * attempt)
+      : reject(new Error("Network problem"));
+    x.send(fd);
+  });
+}
+
+// Minimal EXIF reader: returns DateTimeOriginal as "YYYY-MM-DDTHH:MM:SS" for JPEGs
+async function readExifDate(file) {
+  if (!/jpe?g/i.test(file.type)) return null;
+  const buf = await file.slice(0, 256 * 1024).arrayBuffer();
+  const v = new DataView(buf);
+  if (v.getUint16(0) !== 0xffd8) return null;
+  let off = 2;
+  while (off + 4 < v.byteLength) {
+    const marker = v.getUint16(off), len = v.getUint16(off + 2);
+    if (marker === 0xffe1 && v.getUint32(off + 4) === 0x45786966) return parseTiff(v, off + 10);
+    if ((marker & 0xff00) !== 0xff00) break;
+    off += 2 + len;
+  }
+  return null;
+}
+function parseTiff(v, start) {
+  const le = v.getUint16(start) === 0x4949;
+  const u16 = (o) => v.getUint16(start + o, le), u32 = (o) => v.getUint32(start + o, le);
+  const readIfd = (ifd) => {
+    const n = u16(ifd), tags = {};
+    for (let i = 0; i < n; i++) { const e = ifd + 2 + i * 12; tags[u16(e)] = e; }
+    return tags;
+  };
+  const ascii = (e) => {
+    const count = u32(e + 4), o = count > 4 ? u32(e + 8) : e + 8;
+    let s = ""; for (let i = 0; i < count - 1; i++) s += String.fromCharCode(v.getUint8(start + o + i));
+    return s;
+  };
+  const ifd0 = readIfd(u32(4));
+  let raw = null;
+  if (ifd0[0x8769]) {
+    const exif = readIfd(u32(ifd0[0x8769] + 8));
+    if (exif[0x9003]) raw = ascii(exif[0x9003]);
+  }
+  if (!raw && ifd0[0x0132]) raw = ascii(ifd0[0x0132]);
+  const m = raw && raw.match(/^(\d{4}):(\d{2}):(\d{2}) (\d{2}):(\d{2}):(\d{2})/);
+  return m ? `${m[1]}-${m[2]}-${m[3]}T${m[4]}:${m[5]}:${m[6]}` : null;
+}
+</script>
+</body>
+</html>
