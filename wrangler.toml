@@ -19,7 +19,7 @@ bucket_name = "wedding-photos"
 [[d1_databases]]
 binding = "DB"
 database_name = "wedding-album"
-database_id = "REPLACE_WITH_ID_FROM_wrangler_d1_create"
+database_id = "9f1be9f7-b5a5-4c09-8015-a694fb82e0b3"
 migrations_dir = "migrations"
 
 [vars]
