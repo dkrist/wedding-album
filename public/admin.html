@@ -134,7 +134,8 @@ $("loginBtn").onclick = async () => {
   try { await api("/api/admin/login", { method: "POST", body: JSON.stringify({ key: $("key").value }) }); start(true); }
   catch (e) { $("loginErr").textContent = e.message; }
 };
-$("key").onkeydown = (e) => e.key === "Enter" && $("loginBtn").click();
+// (An on-handler that returns false cancels the keystroke, so use a listener and only act on Enter)
+$("key").addEventListener("keydown", (e) => { if (e.key === "Enter") $("loginBtn").click(); });
 $("showPw").onclick = () => {
   const show = $("key").type === "password";
   $("key").type = show ? "text" : "password";
