@@ -37,6 +37,7 @@
       <button class="act" id="commentBtn" aria-label="Comments">💬 <span id="commentN"></span></button>
       <a class="act" id="lbDl" href="#">⬇︎ Save</a>
     </div>
+    <div id="lbNote" class="lbNote hidden"></div>
   </div>
   <div id="cpanel" class="cpanel hidden">
     <div class="cpHead"><b>Comments</b><button class="cpClose" aria-label="Close comments">×</button></div>
@@ -98,7 +99,7 @@ const post = async (path, body) => {
   const people = new Set(all.map((p) => p.guest)).size;
   $("sub").textContent = all.length
     ? `${all.length} photos from ${people} guest${people === 1 ? "" : "s"} · celebrating ${d.couple}` +
-      (canInteract ? " · tap a photo to ❤️ or comment" : "")
+      (canInteract ? " · tap a photo to ❤️ or comment" : " · viewing as admin (hearts and comments are for guest links)")
     : "No photos yet — check back soon!";
   if (!all.length) { $("sortSeg").classList.add("hidden"); $("slideBtn").classList.add("hidden"); }
   render();
@@ -148,14 +149,15 @@ function open(i) {
   if (p.caption) { const c = document.createElement("div"); c.className = "cap"; c.textContent = p.caption; $("lbWho").appendChild(c); }
   $("lbDl").href = `/photo/${p.id}?dl=1${q}`;
   showHeart(p); showCommentCount(p);
-  $("heartBtn").disabled = !canInteract;
+  $("heartBtn").classList.toggle("off", !canInteract);
+  $("lbNote").classList.add("hidden");
   $("lb").classList.remove("hidden");
   document.body.style.overflow = "hidden";
   if (!$("cpanel").classList.contains("hidden")) loadComments(p);
 }
 function showHeart(p) {
   $("heartBtn").classList.toggle("on", !!p.my_heart);
-  $("heartBtn").querySelector(".h").textContent = p.my_heart ? "❤️" : "♡";
+  $("heartBtn").querySelector(".h").textContent = p.my_heart ? "♥" : "♡";
   $("heartN").textContent = p.hearts || "";
 }
 function showCommentCount(p) { $("commentN").textContent = p.comments || ""; }
@@ -165,14 +167,19 @@ document.querySelector("#lb .prev").onclick = () => open(cur - 1);
 document.querySelector("#lb .next").onclick = () => open(cur + 1);
 $("lb").addEventListener("click", (e) => { if (e.target.id === "lb") close(); });
 
+function lbNote(msg) {
+  $("lbNote").textContent = msg; $("lbNote").classList.remove("hidden");
+  clearTimeout(lbNote.t); lbNote.t = setTimeout(() => $("lbNote").classList.add("hidden"), 5000);
+}
+const VIEW_ONLY = "You're viewing as the album admin. To ❤️ or comment, open your own guest link (Copy link next to your name in admin).";
 $("heartBtn").onclick = async () => {
-  if (!canInteract) return;
+  if (!canInteract) return lbNote(VIEW_ONLY);
   const p = photos[cur];
   // update instantly, then confirm with the server
   p.my_heart = p.my_heart ? 0 : 1; p.hearts += p.my_heart ? 1 : -1; showHeart(p);
   $("heartBtn").classList.remove("pop"); void $("heartBtn").offsetWidth; if (p.my_heart) $("heartBtn").classList.add("pop");
   try { const d = await post("/api/heart", { id: p.id }); p.my_heart = d.hearted ? 1 : 0; p.hearts = d.count; showHeart(p); }
-  catch (_) { p.my_heart = p.my_heart ? 0 : 1; p.hearts += p.my_heart ? 1 : -1; showHeart(p); }
+  catch (err) { p.my_heart = p.my_heart ? 0 : 1; p.hearts += p.my_heart ? 1 : -1; showHeart(p); lbNote("Couldn't save your heart: " + err.message); }
   refreshTile(p);
 };
 function refreshTile(p) {
@@ -187,6 +194,8 @@ $("commentBtn").onclick = () => {
 };
 document.querySelector(".cpClose").onclick = () => $("cpanel").classList.add("hidden");
 $("cform").classList.toggle("hidden", !t);
+if (!t) { const n = document.createElement("p"); n.className = "muted"; n.style.padding = "8px 16px";
+  n.textContent = "Viewing as admin — open your guest link to add comments."; $("cpanel").appendChild(n); }
 
 async function loadComments(p) {
   $("clist").innerHTML = `<p class="muted">Loading…</p>`;
