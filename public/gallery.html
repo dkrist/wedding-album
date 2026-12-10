@@ -2,84 +2,302 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="robots" content="noindex, nofollow">
 <title>Wedding Album</title>
 <link rel="stylesheet" href="/style.css">
 </head>
 <body>
 <main class="wide">
+  <div id="hero" class="hero hidden"></div>
   <h1>The Wedding Album</h1>
   <p class="sub" id="sub">Loading…</p>
-  <p id="back" class="hidden"><a class="btn light small" id="backLink" href="#">← Add more photos</a></p>
+  <p id="pending" class="notice hidden"></p>
+  <div class="row toolbar">
+    <a class="btn light small hidden" id="backLink" href="#">← Add more photos</a>
+    <div class="seg" id="sortSeg">
+      <button data-sort="time" class="on">Timeline</button>
+      <button data-sort="loved">❤️ Most loved</button>
+    </div>
+    <button class="btn small" id="slideBtn">▶ Slideshow</button>
+  </div>
   <div id="grid" class="grid"></div>
 </main>
 
+<!-- Lightbox -->
 <div id="lb" class="lightbox hidden">
   <button class="close" aria-label="Close">×</button>
   <button class="nav prev" aria-label="Previous">‹</button>
   <img id="lbImg" alt="">
   <button class="nav next" aria-label="Next">›</button>
-  <div class="bar"><span id="lbWho"></span><a id="lbDl" class="btn small light" href="#">Download</a></div>
+  <div class="lbInfo">
+    <div id="lbWho" class="lbWho"></div>
+    <div class="row lbActions">
+      <button class="act" id="heartBtn" aria-label="Love this photo"><span class="h">♡</span> <span id="heartN"></span></button>
+      <button class="act" id="commentBtn" aria-label="Comments">💬 <span id="commentN"></span></button>
+      <a class="act" id="lbDl" href="#">⬇︎ Save</a>
+    </div>
+  </div>
+  <div id="cpanel" class="cpanel hidden">
+    <div class="cpHead"><b>Comments</b><button class="cpClose" aria-label="Close comments">×</button></div>
+    <div id="clist" class="clist"></div>
+    <form id="cform" class="cform">
+      <input id="cinput" type="text" maxlength="500" placeholder="Add a comment…" autocomplete="off">
+      <button class="btn small" type="submit">Post</button>
+    </form>
+  </div>
+</div>
+
+<!-- Slideshow -->
+<div id="ss" class="slideshow hidden">
+  <img id="ssA" alt=""><img id="ssB" alt="">
+  <div id="ssCap" class="ssCap"></div>
+  <div class="ssCtl">
+    <button id="ssPrev" aria-label="Previous">‹</button>
+    <button id="ssPlay" aria-label="Pause">❚❚</button>
+    <button id="ssNext" aria-label="Next">›</button>
+    <button id="ssExit" aria-label="Exit slideshow">✕</button>
+  </div>
 </div>
 
 <script>
 const t = new URLSearchParams(location.search).get("t") || "";
 const q = t ? "&t=" + encodeURIComponent(t) : "";
 const $ = (id) => document.getElementById(id);
-let photos = [], cur = 0;
+let all = [], photos = [], cur = 0, canInteract = false, sort = "time";
+// Cover photo banner (shown only when one has been set in admin)
+function showHero(el, coverV, couple, label) {
+  if (!coverV) return;
+  el.innerHTML = `<img src="/cover.jpg?v=${encodeURIComponent(coverV)}" alt=""><div class="heroText"><small></small><span></span></div>`;
+  el.querySelector("small").textContent = label;
+  el.querySelector("span").textContent = couple;
+  el.classList.remove("hidden");
+}
+
+
+const post = async (path, body) => {
+  const r = await fetch(path + "?t=" + encodeURIComponent(t), {
+    method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+  const d = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(d.error || "Something went wrong");
+  return d;
+};
 
 (async function () {
   const r = await fetch("/api/gallery?t=" + encodeURIComponent(t));
   const d = await r.json().catch(() => ({}));
   if (!r.ok) { $("sub").textContent = d.error || "Please use the link you were sent."; return; }
-  photos = d.photos;
-  if (t) { $("backLink").href = "/u/" + encodeURIComponent(t); $("back").classList.remove("hidden"); }
-  const people = new Set(photos.map((p) => p.guest)).size;
-  $("sub").textContent = photos.length
-    ? `${photos.length} photos from ${people} guest${people === 1 ? "" : "s"} · celebrating ${d.couple}`
+  all = d.photos; canInteract = d.canInteract;
+  showHero($("hero"), d.coverV, d.couple, "The wedding album of");
+  if (t) { $("backLink").href = "/u/" + encodeURIComponent(t); $("backLink").classList.remove("hidden"); }
+  if (d.myPending) {
+    $("pending").textContent = `Your ${d.myPending} photo${d.myPending === 1 ? " is" : "s are"} waiting for review — ` +
+      `${d.myPending === 1 ? "it" : "they"}'ll appear here soon. Thank you!`;
+    $("pending").classList.remove("hidden");
+  }
+  const people = new Set(all.map((p) => p.guest)).size;
+  $("sub").textContent = all.length
+    ? `${all.length} photos from ${people} guest${people === 1 ? "" : "s"} · celebrating ${d.couple}` +
+      (canInteract ? " · tap a photo to ❤️ or comment" : "")
     : "No photos yet — check back soon!";
+  if (!all.length) { $("sortSeg").classList.add("hidden"); $("slideBtn").classList.add("hidden"); }
+  render();
+})();
+
+function render() {
+  photos = sort === "loved"
+    ? all.filter((p) => p.hearts > 0).sort((a, b) => b.hearts - a.hearts || b.comments - a.comments)
+    : all.slice();
   const grid = $("grid");
+  grid.innerHTML = "";
+  if (sort === "loved" && !photos.length) {
+    grid.innerHTML = `<p class="muted">No hearts yet — open a photo and tap ♡ to start the list.</p>`;
+    return;
+  }
   photos.forEach((p, i) => {
     const tile = document.createElement("div");
     tile.className = "tile";
-    tile.innerHTML = `<img loading="lazy" src="/photo/${p.id}?size=thumb${q}" alt=""><div class="who"></div>`;
+    tile.innerHTML = `<img loading="lazy" src="/photo/${p.id}?size=thumb${q}" alt=""><div class="who"></div><div class="badges"></div>`;
     tile.querySelector(".who").textContent = p.guest;
+    updateBadges(tile, p);
     tile.onclick = () => open(i);
     grid.appendChild(tile);
   });
-})();
+}
+function updateBadges(tile, p) {
+  const b = tile.querySelector(".badges");
+  b.innerHTML = (p.hearts ? `<span>❤️ ${p.hearts}</span>` : "") + (p.comments ? `<span>💬 ${p.comments}</span>` : "");
+}
+document.querySelectorAll("#sortSeg button").forEach((b) => b.onclick = () => {
+  sort = b.dataset.sort;
+  document.querySelectorAll("#sortSeg button").forEach((x) => x.classList.toggle("on", x === b));
+  render();
+});
 
+// ---------- lightbox ----------
 function open(i) {
+  if (!photos.length) return;
   cur = (i + photos.length) % photos.length;
   const p = photos[cur];
   $("lbImg").src = `/photo/${p.id}?size=thumb${q}`;            // instant preview…
   const full = new Image();
   full.onload = () => { if (photos[cur] === p) $("lbImg").src = full.src; };
-  full.src = `/photo/${p.id}?size=full${q}`;                    // …then sharp version
-  $("lbWho").textContent = "📷 " + p.guest + (p.caption ? " — " + p.caption : "");
+  full.src = `/photo/${p.id}?size=full${q}`;                    // …then the sharp version
+  $("lbWho").innerHTML = "";
+  const who = document.createElement("span"); who.textContent = "📷 " + p.guest; $("lbWho").appendChild(who);
+  if (p.caption) { const c = document.createElement("div"); c.className = "cap"; c.textContent = p.caption; $("lbWho").appendChild(c); }
   $("lbDl").href = `/photo/${p.id}?dl=1${q}`;
+  showHeart(p); showCommentCount(p);
+  $("heartBtn").disabled = !canInteract;
   $("lb").classList.remove("hidden");
+  document.body.style.overflow = "hidden";
+  if (!$("cpanel").classList.contains("hidden")) loadComments(p);
 }
-const close = () => $("lb").classList.add("hidden");
+function showHeart(p) {
+  $("heartBtn").classList.toggle("on", !!p.my_heart);
+  $("heartBtn").querySelector(".h").textContent = p.my_heart ? "❤️" : "♡";
+  $("heartN").textContent = p.hearts || "";
+}
+function showCommentCount(p) { $("commentN").textContent = p.comments || ""; }
+const close = () => { $("lb").classList.add("hidden"); $("cpanel").classList.add("hidden"); document.body.style.overflow = ""; };
 document.querySelector("#lb .close").onclick = close;
 document.querySelector("#lb .prev").onclick = () => open(cur - 1);
 document.querySelector("#lb .next").onclick = () => open(cur + 1);
 $("lb").addEventListener("click", (e) => { if (e.target.id === "lb") close(); });
+
+$("heartBtn").onclick = async () => {
+  if (!canInteract) return;
+  const p = photos[cur];
+  // update instantly, then confirm with the server
+  p.my_heart = p.my_heart ? 0 : 1; p.hearts += p.my_heart ? 1 : -1; showHeart(p);
+  $("heartBtn").classList.remove("pop"); void $("heartBtn").offsetWidth; if (p.my_heart) $("heartBtn").classList.add("pop");
+  try { const d = await post("/api/heart", { id: p.id }); p.my_heart = d.hearted ? 1 : 0; p.hearts = d.count; showHeart(p); }
+  catch (_) { p.my_heart = p.my_heart ? 0 : 1; p.hearts += p.my_heart ? 1 : -1; showHeart(p); }
+  refreshTile(p);
+};
+function refreshTile(p) {
+  const i = photos.indexOf(p), tile = $("grid").children[i];
+  if (tile && tile.classList.contains("tile")) updateBadges(tile, p);
+}
+
+// ---------- comments ----------
+$("commentBtn").onclick = () => {
+  const open = $("cpanel").classList.toggle("hidden") === false;
+  if (open) loadComments(photos[cur]);
+};
+document.querySelector(".cpClose").onclick = () => $("cpanel").classList.add("hidden");
+$("cform").classList.toggle("hidden", !t);
+
+async function loadComments(p) {
+  $("clist").innerHTML = `<p class="muted">Loading…</p>`;
+  const r = await fetch(`/api/comments?id=${p.id}${q}`);
+  const d = await r.json().catch(() => ({ comments: [] }));
+  if (photos[cur] !== p) return;
+  $("clist").innerHTML = "";
+  if (!d.comments || !d.comments.length) $("clist").innerHTML = `<p class="muted">No comments yet${t ? " — be the first!" : "."}</p>`;
+  (d.comments || []).forEach(addCommentEl);
+  p.comments = (d.comments || []).length; showCommentCount(p); refreshTile(p);
+}
+function addCommentEl(c) {
+  const el = document.createElement("div");
+  el.className = "cmt";
+  el.innerHTML = `<b></b> <span></span>`;
+  el.querySelector("b").textContent = c.guest;
+  el.querySelector("span").textContent = c.body;
+  if (c.mine) {
+    const del = document.createElement("button");
+    del.className = "cdel"; del.textContent = "Delete";
+    del.onclick = async () => {
+      await post("/api/comments/delete", { cid: c.id }).catch(() => {});
+      loadComments(photos[cur]);
+    };
+    el.appendChild(del);
+  }
+  const empty = $("clist").querySelector(".muted"); if (empty) empty.remove();
+  $("clist").appendChild(el);
+  $("clist").scrollTop = $("clist").scrollHeight;
+}
+$("cform").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const text = $("cinput").value.trim(); if (!text) return;
+  const p = photos[cur];
+  $("cinput").disabled = true;
+  try {
+    const d = await post("/api/comments", { id: p.id, body: text });
+    addCommentEl(d.comment); $("cinput").value = "";
+    p.comments = (p.comments || 0) + 1; showCommentCount(p); refreshTile(p);
+  } catch (err) { alertInline(err.message); }
+  finally { $("cinput").disabled = false; $("cinput").focus(); }
+});
+function alertInline(msg) {
+  const el = document.createElement("p"); el.className = "err"; el.textContent = msg;
+  $("clist").appendChild(el); setTimeout(() => el.remove(), 4000);
+}
+
+// keyboard + swipe for the lightbox (not while typing a comment)
 document.addEventListener("keydown", (e) => {
-  if ($("lb").classList.contains("hidden")) return;
+  if (!$("ss").classList.contains("hidden")) return ssKey(e);
+  if ($("lb").classList.contains("hidden") || e.target === $("cinput")) return;
   if (e.key === "Escape") close();
   if (e.key === "ArrowLeft") open(cur - 1);
   if (e.key === "ArrowRight") open(cur + 1);
 });
-// swipe on phones
 let sx = null;
-$("lb").addEventListener("touchstart", (e) => (sx = e.touches[0].clientX), { passive: true });
-$("lb").addEventListener("touchend", (e) => {
+$("lbImg").addEventListener("touchstart", (e) => (sx = e.touches[0].clientX), { passive: true });
+$("lbImg").addEventListener("touchend", (e) => {
   if (sx === null) return;
   const dx = e.changedTouches[0].clientX - sx; sx = null;
   if (Math.abs(dx) > 50) open(cur + (dx < 0 ? 1 : -1));
 });
+
+// ---------- slideshow ----------
+const SLIDE_MS = 5000;
+let ssIdx = 0, ssTimer = null, ssPlaying = true, ssFront = "ssA";
+$("slideBtn").onclick = () => startSlideshow(0);
+function startSlideshow(i) {
+  if (!photos.length) return;
+  $("ss").classList.remove("hidden");
+  document.body.style.overflow = "hidden";
+  const el = document.documentElement;
+  (el.requestFullscreen || el.webkitRequestFullscreen || (() => {})).call(el)?.catch?.(() => {});
+  ssPlaying = true; $("ssPlay").textContent = "❚❚";
+  showSlide(i);
+}
+function showSlide(i) {
+  ssIdx = (i + photos.length) % photos.length;
+  const p = photos[ssIdx];
+  const back = ssFront === "ssA" ? "ssB" : "ssA";
+  const img = $(back);
+  img.onload = () => {
+    $(back).classList.add("show"); $(ssFront).classList.remove("show"); ssFront = back;
+    $("ssCap").textContent = (p.caption ? p.caption + " · " : "") + "📷 " + p.guest;
+    new Image().src = `/photo/${photos[(ssIdx + 1) % photos.length].id}?size=full${q}`; // preload next
+  };
+  img.src = `/photo/${p.id}?size=full${q}`;
+  clearTimeout(ssTimer);
+  if (ssPlaying) ssTimer = setTimeout(() => showSlide(ssIdx + 1), SLIDE_MS);
+}
+function exitSlideshow() {
+  clearTimeout(ssTimer);
+  $("ss").classList.add("hidden");
+  document.body.style.overflow = "";
+  if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+}
+function togglePlay() {
+  ssPlaying = !ssPlaying; $("ssPlay").textContent = ssPlaying ? "❚❚" : "▶";
+  clearTimeout(ssTimer); if (ssPlaying) ssTimer = setTimeout(() => showSlide(ssIdx + 1), SLIDE_MS);
+}
+$("ssPrev").onclick = () => showSlide(ssIdx - 1);
+$("ssNext").onclick = () => showSlide(ssIdx + 1);
+$("ssPlay").onclick = togglePlay;
+$("ssExit").onclick = exitSlideshow;
+document.addEventListener("fullscreenchange", () => { if (!document.fullscreenElement && !$("ss").classList.contains("hidden")) exitSlideshow(); });
+function ssKey(e) {
+  if (e.key === "Escape") exitSlideshow();
+  if (e.key === "ArrowRight") showSlide(ssIdx + 1);
+  if (e.key === "ArrowLeft") showSlide(ssIdx - 1);
+  if (e.key === " ") { e.preventDefault(); togglePlay(); }
+}
 </script>
 </body>
 </html>

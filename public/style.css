@@ -77,3 +77,59 @@ table.guests th { font-size: 12px; text-transform: uppercase; color: var(--muted
 .pw input { padding-right: 76px; }
 .pwToggle { position: absolute; right: 6px; top: 50%; transform: translateY(-50%); border: 0; background: #efe8dc;
   color: var(--ink); font-size: 14px; font-weight: 600; padding: 7px 12px; border-radius: 8px; cursor: pointer; }
+
+/* ---------- interactive album ---------- */
+.notice { background: #fff6e0; border: 1px solid #f0dfb0; border-radius: 12px; padding: 12px 14px; margin: 0 0 14px; }
+.toolbar { justify-content: space-between; margin: 0 0 14px; }
+.seg { display: inline-flex; background: #efe8dc; border-radius: 999px; padding: 3px; }
+.seg button { border: 0; background: none; padding: 7px 14px; border-radius: 999px; font-size: 14px; cursor: pointer; color: var(--ink); }
+.seg button.on { background: #fff; box-shadow: 0 1px 3px rgba(0,0,0,.12); font-weight: 600; }
+.grid .tile .badges { position: absolute; top: 6px; left: 6px; display: flex; gap: 4px; }
+.grid .tile .badges span { background: rgba(255,255,255,.92); border-radius: 999px; font-size: 12px; padding: 2px 7px; }
+.lightbox img { max-height: calc(100vh - 150px); }
+.lbInfo { color: #eee; text-align: center; margin-top: 10px; max-width: 640px; }
+.lbWho .cap { font-family: Georgia, serif; font-size: 17px; margin-top: 4px; color: #fff; }
+.lbActions { justify-content: center; margin-top: 10px; }
+.act { background: rgba(255,255,255,.12); color: #fff; border: 0; border-radius: 999px; padding: 9px 16px;
+  font-size: 16px; cursor: pointer; text-decoration: none; display: inline-flex; gap: 6px; align-items: center; }
+.act:disabled { opacity: .6; cursor: default; }
+.act.on { background: rgba(255,90,110,.25); }
+.act.pop .h { animation: pop .35s ease; display: inline-block; }
+@keyframes pop { 0% { transform: scale(1); } 45% { transform: scale(1.5); } 100% { transform: scale(1); } }
+.cpanel { position: absolute; left: 50%; bottom: 0; transform: translateX(-50%); width: min(560px, 100%);
+  max-height: 60vh; background: #fff; color: var(--ink); border-radius: 16px 16px 0 0; display: flex; flex-direction: column;
+  box-shadow: 0 -6px 30px rgba(0,0,0,.35); z-index: 3; padding-bottom: env(safe-area-inset-bottom); }
+.cpHead { display: flex; justify-content: space-between; align-items: center; padding: 12px 16px; border-bottom: 1px solid var(--line); }
+.cpClose { background: none; border: 0; font-size: 26px; cursor: pointer; line-height: 1; }
+.clist { overflow-y: auto; padding: 10px 16px; flex: 1; min-height: 80px; }
+.cmt { padding: 7px 0; border-bottom: 1px solid #f2ece2; font-size: 15px; }
+.cmt b { font-weight: 600; }
+.cdel { background: none; border: 0; color: var(--muted); font-size: 12px; cursor: pointer; margin-left: 6px; }
+.cform { display: flex; gap: 8px; padding: 10px 12px; border-top: 1px solid var(--line); }
+.cform input { flex: 1; }
+.slideshow { position: fixed; inset: 0; background: #000; z-index: 80; }
+.slideshow img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; opacity: 0; transition: opacity 1.2s ease; }
+.slideshow img.show { opacity: 1; }
+.ssCap { position: absolute; left: 0; right: 0; bottom: 24px; text-align: center; color: #fff; font-family: Georgia, serif;
+  font-size: 20px; text-shadow: 0 2px 8px rgba(0,0,0,.8); padding: 0 80px; }
+.ssCtl { position: absolute; top: 14px; right: 14px; display: flex; gap: 8px; opacity: .25; transition: opacity .3s; }
+.slideshow:hover .ssCtl, .ssCtl:focus-within { opacity: 1; }
+.ssCtl button { background: rgba(255,255,255,.15); color: #fff; border: 0; border-radius: 10px; width: 44px; height: 40px; font-size: 18px; cursor: pointer; }
+/* upload: caption under each uploaded photo */
+.queue.withcap { grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); }
+.qcell { display: flex; flex-direction: column; gap: 6px; }
+.qcell input { font-size: 14px; padding: 8px 10px; border-radius: 8px; }
+.qcell .saved { font-size: 12px; color: var(--ok); min-height: 14px; }
+
+/* ---------- cover photo hero ---------- */
+.hero { position: relative; margin: -24px -16px 18px; height: 300px; overflow: hidden; background: #2b2622; }
+.hero img { width: 100%; height: 100%; object-fit: cover; display: block; animation: heroIn 1.4s ease both; }
+.hero::after { content: ""; position: absolute; inset: 0; background: linear-gradient(transparent 40%, rgba(0,0,0,.55)); }
+.hero .heroText { position: absolute; left: 0; right: 0; bottom: 18px; text-align: center; color: #fff; z-index: 1;
+  font-family: Georgia, "Times New Roman", serif; text-shadow: 0 2px 10px rgba(0,0,0,.5); padding: 0 16px; }
+.hero .heroText small { display: block; font-size: 13px; letter-spacing: .18em; text-transform: uppercase; opacity: .9; }
+.hero .heroText span { display: block; font-size: 32px; line-height: 1.15; margin-top: 4px; }
+@keyframes heroIn { from { transform: scale(1.06); opacity: 0; } to { transform: scale(1); opacity: 1; } }
+@media (min-width: 760px) { .hero { height: 380px; border-radius: 0 0 18px 18px; margin: -24px 0 22px; } main.wide .hero { height: 320px; } }
+.coverBox { height: 180px; border-radius: 12px; background: #efe8dc; display: grid; place-items: center; overflow: hidden; }
+.coverBox img { width: 100%; height: 100%; object-fit: cover; }

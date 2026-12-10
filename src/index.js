@@ -5,6 +5,7 @@
 
 const MAX_BYTES = 40 * 1024 * 1024; // per photo
 const MAX_PER_GUEST = 500;
+const MAX_COMMENTS_PER_GUEST = 300;
 const ALLOWED = ["image/jpeg", "image/png", "image/heic", "image/heif", "image/webp"];
 
 export default {
@@ -15,6 +16,11 @@ export default {
       // Personal upload link -> upload page (token is read client-side from the path)
       if (path.startsWith("/u/")) {
         return env.ASSETS.fetch(new Request(new URL("/upload", url), request));
+      }
+      if (path === "/cover.jpg") return serveCover(env);
+      if (path === "/api/site") {
+        const st = await getSettings(env);
+        return json({ couple: st.couple, coverV: st.cover_v || null, welcome: st.welcome || "" });
       }
       if (path.startsWith("/photo/")) return servePhoto(request, env, url);
       if (path.startsWith("/api/admin/")) return adminApi(request, env, url);
@@ -40,6 +46,17 @@ function newToken(len = 10) {
   const abc = "23456789abcdefghjkmnpqrstuvwxyz";
   const bytes = crypto.getRandomValues(new Uint8Array(len));
   return Array.from(bytes, (b) => abc[b % abc.length]).join("");
+}
+
+async function getSettings(env) {
+  const { results } = await env.DB.prepare("SELECT key, value FROM settings").all().catch(() => ({ results: [] }));
+  const o = Object.fromEntries(results.map((r) => [r.key, r.value]));
+  return { ...o, couple: o.couple || env.COUPLE_NAMES || "the happy couple" };
+}
+
+async function approvedPhoto(env, id) {
+  if (!id || !/^[0-9a-f-]{36}$/.test(id)) return false;
+  return !!(await env.DB.prepare("SELECT 1 FROM photos WHERE id = ? AND status = 'approved'").bind(id).first());
 }
 
 async function getGuest(env, token) {
@@ -81,7 +98,8 @@ async function guestApi(request, env, url) {
     const { n } = await env.DB.prepare(
       "SELECT COUNT(*) AS n FROM photos WHERE guest_token = ? AND status != 'rejected'"
     ).bind(token).first();
-    return json({ name: g.name, couple: env.COUPLE_NAMES, myCount: n });
+    const st = await getSettings(env);
+    return json({ name: g.name, couple: st.couple, coverV: st.cover_v || null, welcome: st.welcome || "", myCount: n });
   }
 
   if (path === "/api/upload" && request.method === "POST") {
@@ -126,17 +144,106 @@ async function guestApi(request, env, url) {
 
   if (path === "/api/gallery" && request.method === "GET") {
     const admin = await isAdmin(request, env);
-    if (!admin && !(await getGuest(env, token))) return json({ error: "Invalid link" }, 404);
+    const g = await getGuest(env, token);
+    if (!admin && !g) return json({ error: "Invalid link" }, 404);
+    const me = g ? token : "";
     const { results } = await env.DB.prepare(
-      `SELECT p.id, p.width, p.height, p.taken_at, p.caption, g.name AS guest
+      `SELECT p.id, p.width, p.height, p.taken_at, p.caption, g.name AS guest,
+              (SELECT COUNT(*) FROM hearts h WHERE h.photo_id = p.id) AS hearts,
+              EXISTS(SELECT 1 FROM hearts h WHERE h.photo_id = p.id AND h.guest_token = ?) AS my_heart,
+              (SELECT COUNT(*) FROM comments c WHERE c.photo_id = p.id AND c.status = 'visible') AS comments
          FROM photos p JOIN guests g ON g.token = p.guest_token
         WHERE p.status = 'approved'
         ORDER BY COALESCE(p.taken_at, p.uploaded_at)`
-    ).all();
-    return json({ couple: env.COUPLE_NAMES, photos: results });
+    ).bind(me).all();
+    let myPending = 0;
+    if (g) {
+      ({ n: myPending } = await env.DB.prepare(
+        "SELECT COUNT(*) AS n FROM photos WHERE guest_token = ? AND status = 'pending'"
+      ).bind(token).first());
+    }
+    const st = await getSettings(env);
+    return json({ couple: st.couple, coverV: st.cover_v || null, canInteract: !!g, me: g ? g.name : null, myPending, photos: results });
+  }
+
+  // ❤️ toggle: { id }
+  if (path === "/api/heart" && request.method === "POST") {
+    const g = await getGuest(env, token);
+    if (!g) return json({ error: "Invalid link" }, 404);
+    const { id } = await request.json().catch(() => ({}));
+    if (!(await approvedPhoto(env, id))) return json({ error: "Photo not found" }, 404);
+    const ins = await env.DB.prepare("INSERT OR IGNORE INTO hearts (photo_id, guest_token) VALUES (?, ?)")
+      .bind(id, token).run();
+    let hearted = true;
+    if (!ins.meta.changes) {
+      await env.DB.prepare("DELETE FROM hearts WHERE photo_id = ? AND guest_token = ?").bind(id, token).run();
+      hearted = false;
+    }
+    const { n } = await env.DB.prepare("SELECT COUNT(*) AS n FROM hearts WHERE photo_id = ?").bind(id).first();
+    return json({ hearted, count: n });
+  }
+
+  // 💬 list comments for a photo: ?id=
+  if (path === "/api/comments" && request.method === "GET") {
+    const admin = await isAdmin(request, env);
+    if (!admin && !(await getGuest(env, token))) return json({ error: "Invalid link" }, 404);
+    const id = url.searchParams.get("id");
+    if (!(await approvedPhoto(env, id))) return json({ error: "Photo not found" }, 404);
+    const { results } = await env.DB.prepare(
+      `SELECT c.id, c.body, c.created_at, g.name AS guest, (c.guest_token = ?) AS mine
+         FROM comments c JOIN guests g ON g.token = c.guest_token
+        WHERE c.photo_id = ? AND c.status = 'visible'
+        ORDER BY c.created_at`
+    ).bind(token || "", id).all();
+    return json({ comments: results });
+  }
+
+  // 💬 add a comment: { id, body }
+  if (path === "/api/comments" && request.method === "POST") {
+    const g = await getGuest(env, token);
+    if (!g) return json({ error: "Invalid link" }, 404);
+    const { id, body } = await request.json().catch(() => ({}));
+    const text = (body || "").toString().replace(/\s+/g, " ").trim().slice(0, 500);
+    if (!text) return json({ error: "Comment is empty" }, 400);
+    if (!(await approvedPhoto(env, id))) return json({ error: "Photo not found" }, 404);
+    const { n } = await env.DB.prepare("SELECT COUNT(*) AS n FROM comments WHERE guest_token = ?").bind(token).first();
+    if (n >= MAX_COMMENTS_PER_GUEST) return json({ error: "Comment limit reached — thank you!" }, 429);
+    const cid = crypto.randomUUID();
+    await env.DB.prepare("INSERT INTO comments (id, photo_id, guest_token, body) VALUES (?, ?, ?, ?)")
+      .bind(cid, id, token, text).run();
+    return json({ ok: true, comment: { id: cid, body: text, guest: g.name, mine: 1, created_at: new Date().toISOString() } });
+  }
+
+  // 💬 delete your own comment: { cid }
+  if (path === "/api/comments/delete" && request.method === "POST") {
+    const g = await getGuest(env, token);
+    if (!g) return json({ error: "Invalid link" }, 404);
+    const { cid } = await request.json().catch(() => ({}));
+    await env.DB.prepare("DELETE FROM comments WHERE id = ? AND guest_token = ?").bind(cid || "", token).run();
+    return json({ ok: true });
+  }
+
+  // ✍️ set a caption on one of your own photos: { id, caption }
+  if (path === "/api/caption" && request.method === "POST") {
+    const g = await getGuest(env, token);
+    if (!g) return json({ error: "Invalid link" }, 404);
+    const { id, caption } = await request.json().catch(() => ({}));
+    const text = (caption || "").toString().replace(/\s+/g, " ").trim().slice(0, 200) || null;
+    const r = await env.DB.prepare("UPDATE photos SET caption = ? WHERE id = ? AND guest_token = ?")
+      .bind(text, id || "", token).run();
+    if (!r.meta.changes) return json({ error: "Photo not found" }, 404);
+    return json({ ok: true, caption: text });
   }
 
   return json({ error: "Not found" }, 404);
+}
+
+// ---------- cover photo (public: it's the picture shown in link previews) ----------
+async function serveCover(env) {
+  const obj = await env.PHOTOS.get("site/cover.jpg");
+  if (!obj) return new Response("No cover photo yet", { status: 404 });
+  const headers = new Headers({ "content-type": "image/jpeg", "cache-control": "public, max-age=300" });
+  return new Response(obj.body, { headers });
 }
 
 // ---------- photos ----------
@@ -201,7 +308,7 @@ async function adminApi(request, env, url) {
       `SELECT g.*, (SELECT COUNT(*) FROM photos p WHERE p.guest_token = g.token AND p.status != 'rejected') AS photos
          FROM guests g ORDER BY g.name COLLATE NOCASE`
     ).all();
-    return json({ siteUrl: env.SITE_URL, couple: env.COUPLE_NAMES, guests: results });
+    return json({ siteUrl: env.SITE_URL, guests: results });
   }
 
   if (path === "/api/admin/guests" && request.method === "POST") {
@@ -242,7 +349,11 @@ async function adminApi(request, env, url) {
     } else {
       const { n } = await env.DB.prepare("SELECT COUNT(*) AS n FROM photos WHERE guest_token = ?").bind(m[1]).first();
       if (n > 0) return json({ error: "This guest has uploaded photos, so they can't be removed." }, 409);
-      await env.DB.prepare("DELETE FROM guests WHERE token = ?").bind(m[1]).run();
+      await env.DB.batch([
+        env.DB.prepare("DELETE FROM hearts WHERE guest_token = ?").bind(m[1]),
+        env.DB.prepare("DELETE FROM comments WHERE guest_token = ?").bind(m[1]),
+        env.DB.prepare("DELETE FROM guests WHERE token = ?").bind(m[1]),
+      ]);
     }
     return json({ ok: true });
   }
@@ -252,7 +363,8 @@ async function adminApi(request, env, url) {
     const status = url.searchParams.get("status") || "pending";
     const { results } = await env.DB.prepare(
       `SELECT p.id, p.status, p.width, p.height, p.bytes, p.taken_at, p.uploaded_at, p.caption,
-              p.r2_key, g.name AS guest
+              p.r2_key, g.name AS guest,
+              (SELECT COUNT(*) FROM hearts h WHERE h.photo_id = p.id) AS hearts
          FROM photos p JOIN guests g ON g.token = p.guest_token
         WHERE (? = 'all' OR p.status = ?)
         ORDER BY COALESCE(p.taken_at, p.uploaded_at)`
@@ -270,6 +382,52 @@ async function adminApi(request, env, url) {
     return json({ ok: true, updated: stmts.length });
   }
 
+  if (path === "/api/admin/settings" && request.method === "GET") {
+    return json(await getSettings(env));
+  }
+  if (path === "/api/admin/settings" && request.method === "POST") {
+    const body = await request.json().catch(() => ({}));
+    const allowed = { couple: 80, welcome: 400, invite_subject: 150, invite_msg: 1500 };
+    const stmts = Object.entries(body).filter(([k]) => k in allowed).map(([k, v]) =>
+      env.DB.prepare("INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value")
+        .bind(k, (v ?? "").toString().slice(0, allowed[k])));
+    if (stmts.length) await env.DB.batch(stmts);
+    return json(await getSettings(env));
+  }
+  if (path === "/api/admin/cover" && request.method === "POST") {
+    const type = request.headers.get("content-type") || "";
+    if (type !== "image/jpeg") return json({ error: "Expected a JPEG" }, 415);
+    const buf = await request.arrayBuffer();
+    if (buf.byteLength > 8 * 1024 * 1024) return json({ error: "Image too large" }, 413);
+    await env.PHOTOS.put("site/cover.jpg", buf, { httpMetadata: { contentType: "image/jpeg" } });
+    const v = Date.now().toString(36);
+    await env.DB.prepare("INSERT INTO settings (key, value) VALUES ('cover_v', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").bind(v).run();
+    return json({ ok: true, coverV: v });
+  }
+  if (path === "/api/admin/cover" && request.method === "DELETE") {
+    await env.PHOTOS.delete("site/cover.jpg");
+    await env.DB.prepare("DELETE FROM settings WHERE key = 'cover_v'").run();
+    return json({ ok: true });
+  }
+
+  if (path === "/api/admin/comments" && request.method === "GET") {
+    const { results } = await env.DB.prepare(
+      `SELECT c.id, c.photo_id, c.body, c.status, c.created_at, g.name AS guest
+         FROM comments c JOIN guests g ON g.token = c.guest_token
+        ORDER BY c.created_at DESC LIMIT 500`
+    ).all();
+    return json({ comments: results });
+  }
+
+  if (path === "/api/admin/comments/status" && request.method === "POST") {
+    const { ids = [], status } = await request.json();
+    if (!["visible", "hidden"].includes(status)) return json({ error: "Bad status" }, 400);
+    const stmts = ids.filter((id) => /^[0-9a-f-]{36}$/.test(id)).slice(0, 500)
+      .map((id) => env.DB.prepare("UPDATE comments SET status = ? WHERE id = ?").bind(status, id));
+    if (stmts.length) await env.DB.batch(stmts);
+    return json({ ok: true });
+  }
+
   if (path === "/api/admin/stats") {
     const r = await env.DB.prepare(
       `SELECT
@@ -278,7 +436,9 @@ async function adminApi(request, env, url) {
          (SELECT COUNT(DISTINCT guest_token) FROM photos) AS contributors,
          (SELECT COUNT(*) FROM photos WHERE status='pending') AS pending,
          (SELECT COUNT(*) FROM photos WHERE status='approved') AS approved,
-         (SELECT COUNT(*) FROM photos WHERE status='rejected') AS rejected`
+         (SELECT COUNT(*) FROM photos WHERE status='rejected') AS rejected,
+         (SELECT COUNT(*) FROM hearts) AS hearts,
+         (SELECT COUNT(*) FROM comments WHERE status='visible') AS comments`
     ).first();
     return json(r);
   }

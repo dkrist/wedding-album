@@ -36,11 +36,31 @@
       <button data-tab="guests" class="on">Guests &amp; Invites</button>
       <button data-tab="review">Review <span id="pendingN"></span></button>
       <button data-tab="approved">Approved</button>
+      <button data-tab="comments">Comments</button>
       <button data-tab="download">Download</button>
     </div>
 
     <!-- GUESTS -->
     <section id="tab-guests">
+      <div class="card">
+        <h2 style="margin-top:0">Welcome page</h2>
+        <p class="muted">Shown at the top of every guest page, and as the picture in the link preview when guests get your text or email.</p>
+        <div id="coverBox" class="coverBox"><span class="muted">No cover photo yet</span></div>
+        <div class="row" style="margin:10px 0 14px">
+          <label class="btn small" for="coverFile">Choose cover photo…</label>
+          <input id="coverFile" type="file" accept="image/*" class="hidden">
+          <button class="btn small light hidden" id="coverRemove">Remove</button>
+          <span class="muted">Or pick one in <b>Approved</b> → select a photo → <b>Use as cover</b>.</span>
+        </div>
+        <p id="coverMsg" class="muted"></p>
+        <label class="muted" for="couple">Couple's names</label>
+        <input type="text" id="couple" placeholder="e.g. Ben &amp; Sarah">
+        <div style="height:8px"></div>
+        <label class="muted" for="welcome">Welcome message (optional — replaces the default greeting)</label>
+        <textarea id="welcome" placeholder="Thank you for celebrating with us! We'd love the photos you took…"></textarea>
+        <p id="siteSaved" class="muted"></p>
+      </div>
+
       <div class="card">
         <h2 style="margin-top:0">1. Import guest list</h2>
         <p class="muted">Choose the filled-in <b>Wedding Guest List.xlsx</b> (or a CSV with Name, Email, Mobile Number columns).
@@ -55,7 +75,7 @@
         <input type="text" id="subject" placeholder="Email subject">
         <div style="height:8px"></div>
         <textarea id="msg"></textarea>
-        <p class="muted">Saved on this device automatically.</p>
+        <p class="muted" id="msgSaved">Saved automatically — your phone uses the same message.</p>
       </div>
 
       <div class="card">
@@ -88,8 +108,15 @@
     <!-- APPROVED -->
     <section id="tab-approved" class="hidden">
       <p class="muted">Tap to select, then move back to review if needed.</p>
-      <div class="row" style="margin:10px 0"><button class="btn small light" id="unapprove">Move selected back to review</button></div>
+      <div class="row" style="margin:10px 0"><button class="btn small light" id="unapprove">Move selected back to review</button>
+        <button class="btn small" id="useCover">Use as cover</button></div>
       <div id="approvedGrid" class="grid"></div>
+    </section>
+
+    <!-- COMMENTS -->
+    <section id="tab-comments" class="hidden">
+      <p class="muted">Newest first. Hidden comments disappear from the album straight away.</p>
+      <table class="guests"><thead><tr><th></th><th>Comment</th><th></th></tr></thead><tbody id="commentRows"></tbody></table>
     </section>
 
     <!-- DOWNLOAD -->
@@ -122,10 +149,58 @@ const DEFAULT_SUBJECT = "Your photos from the wedding";
 const DEFAULT_MSG =
   "Hi {first}! Thank you for celebrating with us. We're putting together a family album from the photos guests took — " +
   "we'd love yours! Tap your personal link to add them (no app or sign-in needed):\n{link}\n\nThank you!";
-$("subject").value = localStorage.getItem("wa_subject") || DEFAULT_SUBJECT;
-$("msg").value = localStorage.getItem("wa_msg") || DEFAULT_MSG;
-$("subject").oninput = () => localStorage.setItem("wa_subject", $("subject").value);
-$("msg").oninput = () => localStorage.setItem("wa_msg", $("msg").value);
+$("subject").value = DEFAULT_SUBJECT;
+$("msg").value = DEFAULT_MSG;
+
+// ---------- site settings (stored on the site, shared by every device) ----------
+let saveTimer = null;
+function queueSave(fields, note) {
+  clearTimeout(saveTimer);
+  note.textContent = "Saving…";
+  saveTimer = setTimeout(async () => {
+    try { await api("/api/admin/settings", { method: "POST", body: JSON.stringify(fields()) }); note.textContent = "Saved ✓"; }
+    catch (e) { note.textContent = "Couldn't save: " + e.message; }
+  }, 700);
+}
+const msgFields = () => ({ invite_subject: $("subject").value, invite_msg: $("msg").value });
+const siteFields = () => ({ couple: $("couple").value.trim(), welcome: $("welcome").value.trim() });
+["subject", "msg"].forEach((id) => $(id).addEventListener("input", () => queueSave(msgFields, $("msgSaved"))));
+["couple", "welcome"].forEach((id) => $(id).addEventListener("input", () => queueSave(siteFields, $("siteSaved"))));
+
+async function loadSettings() {
+  const st = await api("/api/admin/settings");
+  if (st.invite_subject) $("subject").value = st.invite_subject;
+  if (st.invite_msg) $("msg").value = st.invite_msg;
+  $("couple").value = st.couple === "the happy couple" ? "" : st.couple;
+  $("welcome").value = st.welcome || "";
+  showCover(st.cover_v);
+}
+function showCover(v) {
+  $("coverBox").innerHTML = v ? `<img src="/cover.jpg?v=${encodeURIComponent(v)}" alt="Cover photo">` : `<span class="muted">No cover photo yet</span>`;
+  $("coverRemove").classList.toggle("hidden", !v);
+}
+// Resize to 1600px JPEG in the browser, then upload
+async function setCoverFrom(blob) {
+  $("coverMsg").textContent = "Uploading cover photo…";
+  try {
+    const bmp = await createImageBitmap(blob);
+    const s = Math.min(1, 1600 / Math.max(bmp.width, bmp.height));
+    const c = document.createElement("canvas");
+    c.width = Math.round(bmp.width * s); c.height = Math.round(bmp.height * s);
+    c.getContext("2d").drawImage(bmp, 0, 0, c.width, c.height);
+    const jpg = await new Promise((res) => c.toBlob(res, "image/jpeg", 0.88));
+    const r = await fetch("/api/admin/cover", { method: "POST", headers: { "content-type": "image/jpeg" }, body: jpg });
+    const d = await r.json();
+    if (!r.ok) throw new Error(d.error || "Upload failed");
+    showCover(d.coverV);
+    $("coverMsg").textContent = "Cover photo set ✓ (link previews already sent may keep showing the old picture for a while)";
+  } catch (e) { $("coverMsg").textContent = "Couldn't set cover: " + e.message; }
+}
+$("coverFile").addEventListener("change", (e) => { if (e.target.files[0]) setCoverFrom(e.target.files[0]); e.target.value = ""; });
+$("coverRemove").onclick = async () => {
+  if (!confirm("Remove the cover photo?")) return;
+  await api("/api/admin/cover", { method: "DELETE" }); showCover(null); $("coverMsg").textContent = "";
+};
 
 // ---------- auth ----------
 function showLogin() { $("app").classList.add("hidden"); $("login").classList.remove("hidden"); }
@@ -149,7 +224,7 @@ $("showPw").onclick = () => {
 $("logout").onclick = async () => { await fetch("/api/admin/logout"); showLogin(); };
 
 async function start(fromLogin) {
-  try { await loadGuests(); }
+  try { await loadGuests(); loadSettings(); }
   catch (e) {
     // 401 just means "not signed in yet"; anything else is a real problem worth showing
     if (e.message === "signed out" && fromLogin) $("loginErr").textContent = "Password accepted, but the browser didn't keep the sign-in cookie. Try a normal (non-private) window, or another browser.";
@@ -165,23 +240,30 @@ async function loadStats() {
   const s = await api("/api/admin/stats");
   const box = (n, l) => `<div class="stat"><b>${n}</b><span>${l}</span></div>`;
   $("stats").innerHTML = box(s.guests, "Guests") + box(s.sent, "Invited") + box(s.contributors, "Contributors") +
-    box(s.pending, "To review") + box(s.approved, "In album");
+    box(s.pending, "To review") + box(s.approved, "In album") + box(s.hearts || 0, "Hearts") + box(s.comments || 0, "Comments");
   $("pendingN").textContent = s.pending ? `(${s.pending})` : "";
 }
 
 // ---------- tabs ----------
 document.querySelectorAll(".tabs button").forEach((b) => b.onclick = () => {
   document.querySelectorAll(".tabs button").forEach((x) => x.classList.toggle("on", x === b));
-  ["guests", "review", "approved", "download"].forEach((t) => $("tab-" + t).classList.toggle("hidden", t !== b.dataset.tab));
+  ["guests", "review", "approved", "comments", "download"].forEach((t) => $("tab-" + t).classList.toggle("hidden", t !== b.dataset.tab));
   if (b.dataset.tab === "review") loadReview("pending");
   if (b.dataset.tab === "approved") loadGrid("approved", $("approvedGrid"));
+  if (b.dataset.tab === "comments") loadComments();
 });
 
 // ---------- guests ----------
 async function loadGuests() { data = await api("/api/admin/guests"); renderGuests(); }
 
 const linkFor = (g) => `${data.siteUrl || location.origin}/u/${g.token}`;
-const firstName = (name) => name.split(/\s*(?:&|\band\b)\s*|\s+/)[0];
+function firstName(name) {
+  // "Jane & Tom Smith" -> "Jane"; keeps family titles: "Aunt Carol" -> "Aunt Carol", "Dr. Lee" -> "Dr. Lee"
+  const words = name.trim().split(/\s*(?:&|\band\b)\s*|\s+/).filter(Boolean);
+  const titles = /^(aunt|auntie|uncle|grandma|grandpa|granny|nana|papa|cousin|mr|mrs|ms|miss|dr|father|fr|rev)\.?$/i;
+  return words.length > 1 && titles.test(words[0]) ? words[0] + " " + words[1] : (words[0] || name);
+}
+
 const fill = (tpl, g) => tpl.replaceAll("{first}", firstName(g.name)).replaceAll("{link}", linkFor(g)).replaceAll("{name}", g.name);
 const isApple = /iPhone|iPad|Macintosh/.test(navigator.userAgent);
 function smsNumber(p) {
@@ -290,8 +372,9 @@ async function loadGrid(status, grid) {
   for (const p of photos) {
     const tile = document.createElement("div");
     tile.className = "tile"; tile.dataset.id = p.id;
-    tile.innerHTML = `<img loading="lazy" src="/photo/${p.id}?size=thumb" alt=""><div class="who"></div>`;
-    tile.querySelector(".who").textContent = p.guest;
+    tile.innerHTML = `<img loading="lazy" src="/photo/${p.id}?size=thumb" alt=""><div class="who"></div><div class="badges"></div>`;
+    tile.querySelector(".who").textContent = p.guest + (p.caption ? " — " + p.caption : "");
+    if (p.hearts) tile.querySelector(".badges").innerHTML = `<span>❤️ ${p.hearts}</span>`;
     tile.onclick = () => tile.classList.toggle("sel");
     tile.ondblclick = () => window.open(`/photo/${p.id}`, "_blank");
     grid.appendChild(tile);
@@ -310,7 +393,36 @@ $("selAll").onclick = () => {
 };
 $("approveSel").onclick = async () => { await setStatus(selected($("reviewGrid")), "approved"); loadReview(reviewStatus); };
 $("rejectSel").onclick = async () => { await setStatus(selected($("reviewGrid")), "rejected"); loadReview(reviewStatus); };
+$("useCover").onclick = async () => {
+  const ids = selected($("approvedGrid"));
+  if (ids.length !== 1) return alert("Select exactly one photo to use as the cover.");
+  const blob = await (await fetch(`/photo/${ids[0]}`)).blob();
+  document.querySelector('.tabs button[data-tab="guests"]').click();
+  window.scrollTo({ top: 0, behavior: "smooth" });
+  setCoverFrom(blob);
+};
 $("unapprove").onclick = async () => { await setStatus(selected($("approvedGrid")), "pending"); loadGrid("approved", $("approvedGrid")); };
+
+// ---------- comments ----------
+async function loadComments() {
+  const { comments } = await api("/api/admin/comments");
+  const rows = $("commentRows");
+  rows.innerHTML = comments.length ? "" : `<tr><td colspan="3" class="muted">No comments yet.</td></tr>`;
+  for (const c of comments) {
+    const tr = document.createElement("tr");
+    tr.innerHTML = `<td style="width:64px"><img src="/photo/${c.photo_id}?size=thumb" alt="" style="width:56px;height:56px;object-fit:cover;border-radius:6px"></td>
+      <td><b></b><br><span class="body"></span><br><span class="muted"></span></td><td></td>`;
+    tr.querySelector("b").textContent = c.guest;
+    tr.querySelector(".body").textContent = c.body;
+    tr.querySelector(".muted").textContent = c.created_at.replace("T", " ").slice(0, 16) + (c.status === "hidden" ? " · hidden" : "");
+    if (c.status === "hidden") tr.style.opacity = .5;
+    tr.lastElementChild.append(button(c.status === "hidden" ? "Show" : "Hide", async () => {
+      await api("/api/admin/comments/status", { method: "POST", body: JSON.stringify({ ids: [c.id], status: c.status === "hidden" ? "visible" : "hidden" }) });
+      loadComments(); loadStats();
+    }, true));
+    rows.appendChild(tr);
+  }
+}
 
 // ---------- download ----------
 $("dlBtn").onclick = async () => {

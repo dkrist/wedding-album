@@ -6,6 +6,11 @@
 <meta name="robots" content="noindex, nofollow">
 <title>Share your wedding photos</title>
 <link rel="stylesheet" href="/style.css">
+<meta property="og:type" content="website">
+<meta property="og:title" content="Share your photos from the wedding">
+<meta property="og:description" content="Tap to add the photos you took — no app or sign-in needed.">
+<meta property="og:image" content="https://wedding.corndellfamily.com/cover.jpg">
+<meta name="twitter:card" content="summary_large_image">
 </head>
 <body>
 <main>
@@ -15,15 +20,16 @@
   </div>
 
   <div id="app" class="hidden">
+    <div id="hero" class="hero hidden"></div>
     <h1 id="hello">Hi!</h1>
-    <p class="sub">Thank you for celebrating with <span id="couple"></span>. We'd love the photos you took —
+    <p class="sub" id="intro">Thank you for celebrating with <span id="couple"></span>. We'd love the photos you took —
       every snapshot helps us build a family album of the day.</p>
 
     <div class="card">
       <label class="btn big" for="pick">📷&nbsp; Choose photos</label>
       <input id="pick" type="file" accept="image/*" multiple class="hidden">
       <p class="muted center" style="margin:10px 0 0">You can select many at once. Keep this page open until the
-        checkmarks appear.</p>
+        checkmarks appear — then add a caption to any photo if you like.</p>
       <div id="summary" class="center hidden" style="margin-top:14px;font-weight:600"></div>
       <div id="queue" class="queue"></div>
     </div>
@@ -38,14 +44,31 @@
 const token = location.pathname.split("/")[2] || "";
 const $ = (id) => document.getElementById(id);
 const MAX_SIDE = 4000, THUMB_SIDE = 600;
+function firstName(name) {
+  // "Jane & Tom Smith" -> "Jane"; keeps family titles: "Aunt Carol" -> "Aunt Carol", "Dr. Lee" -> "Dr. Lee"
+  const words = name.trim().split(/\s*(?:&|\band\b)\s*|\s+/).filter(Boolean);
+  const titles = /^(aunt|auntie|uncle|grandma|grandpa|granny|nana|papa|cousin|mr|mrs|ms|miss|dr|father|fr|rev)\.?$/i;
+  return words.length > 1 && titles.test(words[0]) ? words[0] + " " + words[1] : (words[0] || name);
+}
+// Cover photo banner (shown only when one has been set in admin)
+function showHero(el, coverV, couple, label) {
+  if (!coverV) return;
+  el.innerHTML = `<img src="/cover.jpg?v=${encodeURIComponent(coverV)}" alt=""><div class="heroText"><small></small><span></span></div>`;
+  el.querySelector("small").textContent = label;
+  el.querySelector("span").textContent = couple;
+  el.classList.remove("hidden");
+}
+
 let myCount = 0, done = 0, failed = 0, total = 0;
 
 (async function init() {
   const r = await fetch("/api/me?t=" + encodeURIComponent(token));
   const d = await r.json().catch(() => ({}));
   if (!r.ok) { $("badMsg").textContent = d.error || "This link isn't valid."; $("bad").classList.remove("hidden"); return; }
-  $("hello").textContent = "Hi " + d.name.split(/\s|&/)[0] + "!";
+  $("hello").textContent = "Hi " + firstName(d.name) + "!";
   $("couple").textContent = d.couple;
+  if (d.welcome) $("intro").textContent = d.welcome;
+  showHero($("hero"), d.coverV, d.couple, "The wedding of");
   myCount = d.myCount; showMine();
   $("galleryLink").href = "/gallery?t=" + encodeURIComponent(token);
   $("app").classList.remove("hidden");
@@ -65,11 +88,18 @@ const waiting = [];
 let active = 0;
 function enqueue(file) {
   total++;
+  const cell = document.createElement("div");
+  cell.className = "qcell";
   const el = document.createElement("div");
   el.className = "qitem";
   el.innerHTML = '<div class="badge">…</div><div class="bar"></div>';
-  $("queue").appendChild(el);
-  waiting.push({ file, el });
+  const cap = document.createElement("input");
+  cap.type = "text"; cap.maxLength = 200; cap.placeholder = "Add a caption (optional)"; cap.disabled = true;
+  const saved = document.createElement("div"); saved.className = "saved";
+  cell.append(el, cap, saved);
+  $("queue").classList.add("withcap");
+  $("queue").appendChild(cell);
+  waiting.push({ file, el, cap, saved, cell });
   updateSummary();
   pump();
 }
@@ -87,7 +117,7 @@ function updateSummary() {
   else s.textContent = failed ? `${done} uploaded, ${failed} didn't go through — tap ✕ to retry.` : `All ${done} uploaded. Thank you! 🎉`;
 }
 
-async function processAndUpload({ file, el }) {
+async function processAndUpload({ file, el, cap, saved, cell }) {
   const badge = el.querySelector(".badge"), bar = el.querySelector(".bar");
   try {
     const takenAt = await readExifDate(file).catch(() => null);
@@ -119,16 +149,37 @@ async function processAndUpload({ file, el }) {
     if (height) fd.append("height", height);
     if (takenAt) fd.append("takenAt", takenAt);
 
-    await send(fd, (p) => (bar.style.width = Math.round(p * 100) + "%"));
+    const res = await send(fd, (p) => (bar.style.width = Math.round(p * 100) + "%"));
     el.classList.add("done"); badge.textContent = "✓";
+    enableCaption(res.id, cap, saved);
     done++; myCount++; showMine();
   } catch (err) {
     el.classList.add("fail"); badge.textContent = "✕"; failed++;
     el.title = err.message;
     el.onclick = () => {           // tap to retry
-      el.remove(); failed--; total--; enqueue(file);
+      cell.remove(); failed--; total--; enqueue(file);
     };
   }
+}
+
+// Captions save when the guest leaves the box or presses Return
+function enableCaption(id, cap, saved) {
+  if (!id) return;
+  cap.disabled = false;
+  let last = "";
+  const save = async () => {
+    const v = cap.value.trim();
+    if (v === last) return;
+    saved.textContent = "Saving…";
+    try {
+      const r = await fetch("/api/caption?t=" + encodeURIComponent(token), {
+        method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ id, caption: v }) });
+      if (!r.ok) throw new Error();
+      last = v; saved.textContent = v ? "Caption saved ✓" : "";
+    } catch (_) { saved.textContent = "Couldn't save — try again"; }
+  };
+  cap.addEventListener("blur", save);
+  cap.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); cap.blur(); } });
 }
 
 function draw(bmp, maxSide, quality) {
@@ -145,7 +196,7 @@ function send(fd, onProgress, attempt = 1) {
     x.open("POST", "/api/upload?t=" + encodeURIComponent(token));
     x.upload.onprogress = (e) => e.lengthComputable && onProgress(e.loaded / e.total);
     x.onload = () => {
-      if (x.status >= 200 && x.status < 300) return resolve();
+      if (x.status >= 200 && x.status < 300) { try { return resolve(JSON.parse(x.responseText)); } catch (_) { return resolve({}); } }
       let msg = "Upload failed"; try { msg = JSON.parse(x.responseText).error || msg; } catch (_) {}
       if (x.status >= 500 && attempt < 3) return setTimeout(() => send(fd, onProgress, attempt + 1).then(resolve, reject), 1500 * attempt);
       reject(new Error(msg));

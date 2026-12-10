@@ -5,13 +5,31 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex, nofollow">
 <title>Wedding Photo Album</title>
+<meta property="og:type" content="website">
+<meta property="og:title" content="Share your photos from the wedding">
+<meta property="og:description" content="Tap to add the photos you took — no app or sign-in needed.">
+<meta property="og:image" content="https://wedding.corndellfamily.com/cover.jpg">
+<meta name="twitter:card" content="summary_large_image">
 <link rel="stylesheet" href="/style.css">
 </head>
 <body>
 <main class="center">
+  <div id="hero" class="hero hidden"></div>
   <h1>Wedding Photo Album</h1>
   <p class="sub">To add your photos, please use the personal link you were sent by text or email.</p>
   <p class="muted">Can't find it? Just reply to the message and we'll send it again.</p>
 </main>
+<script>
+// Cover photo banner (shown only when one has been set in admin)
+function showHero(el, coverV, couple, label) {
+  if (!coverV) return;
+  el.innerHTML = `<img src="/cover.jpg?v=${encodeURIComponent(coverV)}" alt=""><div class="heroText"><small></small><span></span></div>`;
+  el.querySelector("small").textContent = label;
+  el.querySelector("span").textContent = couple;
+  el.classList.remove("hidden");
+}
+
+fetch("/api/site").then((r) => r.json()).then((d) => showHero(document.getElementById("hero"), d.coverV, d.couple, "The wedding of")).catch(() => {});
+</script>
 </body>
 </html>
