@@ -141,13 +141,12 @@ function open(i) {
   cur = (i + photos.length) % photos.length;
   const p = photos[cur];
   $("lbImg").src = `/photo/${p.id}?size=thumb${q}`;            // instant preview…
-  const full = new Image();
-  full.onload = () => { if (photos[cur] === p) $("lbImg").src = full.src; };
-  full.src = `/photo/${p.id}?size=full${q}`;                    // …then the sharp version
+  loadFull(p).then((url) => { if (url && photos[cur] === p) $("lbImg").src = url; });   // …then the sharp version
   $("lbWho").innerHTML = "";
   const who = document.createElement("span"); who.textContent = "📷 " + p.guest; $("lbWho").appendChild(who);
   if (p.caption) { const c = document.createElement("div"); c.className = "cap"; c.textContent = p.caption; $("lbWho").appendChild(c); }
   $("lbDl").href = `/photo/${p.id}?dl=1${q}`;
+  $("lbDl").innerHTML = CAN_SHARE_FILES ? `⬇︎ ${SAVE_LABEL}` : "⬇︎ Download";
   showHeart(p); showCommentCount(p);
   $("heartBtn").classList.toggle("off", !canInteract);
   $("lbNote").classList.add("hidden");
@@ -155,6 +154,44 @@ function open(i) {
   document.body.style.overflow = "hidden";
   if (!$("cpanel").classList.contains("hidden")) loadComments(p);
 }
+// ---------- save to Photos (phones) / download (computers) ----------
+// Phones get the system share sheet, whose "Save Image" puts the photo straight into Photos.
+// The full photo is fetched when the viewer opens, so the share can start instantly on tap
+// (iPhones only allow the share sheet right after a tap, not after waiting on a download).
+const IS_IOS = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+const IS_PHONE = IS_IOS || /Android/i.test(navigator.userAgent);
+const CAN_SHARE_FILES = IS_PHONE && !!navigator.canShare &&
+  (() => { try { return navigator.canShare({ files: [new File([""], "x.jpg", { type: "image/jpeg" })] }); } catch (_) { return false; } })();
+const SAVE_LABEL = IS_IOS ? "Save to Photos" : "Save";
+const fullCache = new Map();   // photo id -> { blob, url }
+async function loadFull(p) {
+  if (fullCache.has(p.id)) return fullCache.get(p.id).url;
+  try {
+    const r = await fetch(`/photo/${p.id}?size=full${q}`);
+    if (!r.ok) return null;
+    const blob = await r.blob();
+    const url = URL.createObjectURL(blob);
+    fullCache.set(p.id, { blob, url });
+    if (fullCache.size > 12) {                    // keep memory in check on phones
+      const [oldId, old] = fullCache.entries().next().value;
+      URL.revokeObjectURL(old.url); fullCache.delete(oldId);
+    }
+    return url;
+  } catch (_) { return null; }
+}
+$("lbDl").addEventListener("click", (e) => {
+  if (!CAN_SHARE_FILES) return;                    // computers: normal download link
+  e.preventDefault();
+  const p = photos[cur], hit = fullCache.get(p.id);
+  if (!hit) return lbNote("Still loading the full photo — try again in a second.");
+  const ext = (hit.blob.type.split("/")[1] || "jpg").replace("jpeg", "jpg");
+  const file = new File([hit.blob], `Wedding - ${p.guest} - ${p.id.slice(0, 6)}.${ext}`, { type: hit.blob.type || "image/jpeg" });
+  navigator.share({ files: [file] }).catch((err) => {
+    if (err && err.name === "AbortError") return;  // they closed the share sheet
+    lbNote("Couldn't open Save — press and hold the photo and choose Save to Photos instead.");
+  });
+});
+
 function showHeart(p) {
   $("heartBtn").classList.toggle("on", !!p.my_heart);
   $("heartBtn").querySelector(".h").textContent = p.my_heart ? "♥" : "♡";
