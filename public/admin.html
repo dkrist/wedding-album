@@ -15,7 +15,7 @@
   <div id="login" class="card hidden" style="max-width:420px;margin:60px auto">
     <h1>Album Admin</h1>
     <p class="sub">Enter the admin password.</p>
-    <input id="key" type="password" autocomplete="current-password">
+    <input id="key" type="password" autocomplete="current-password" autocapitalize="off" autocorrect="off" spellcheck="false">
     <p id="loginErr" class="err"></p>
     <button class="btn big" id="loginBtn">Sign in</button>
   </div>
@@ -127,14 +127,20 @@ $("msg").oninput = () => localStorage.setItem("wa_msg", $("msg").value);
 function showLogin() { $("app").classList.add("hidden"); $("login").classList.remove("hidden"); }
 $("loginBtn").onclick = async () => {
   $("loginErr").textContent = "";
-  try { await api("/api/admin/login", { method: "POST", body: JSON.stringify({ key: $("key").value }) }); start(); }
+  try { await api("/api/admin/login", { method: "POST", body: JSON.stringify({ key: $("key").value }) }); start(true); }
   catch (e) { $("loginErr").textContent = e.message; }
 };
 $("key").onkeydown = (e) => e.key === "Enter" && $("loginBtn").click();
 $("logout").onclick = async () => { await fetch("/api/admin/logout"); showLogin(); };
 
-async function start() {
-  try { await loadGuests(); } catch (_) { return; }
+async function start(fromLogin) {
+  try { await loadGuests(); }
+  catch (e) {
+    // 401 just means "not signed in yet"; anything else is a real problem worth showing
+    if (e.message === "signed out" && fromLogin) $("loginErr").textContent = "Password accepted, but the browser didn't keep the sign-in cookie. Try a normal (non-private) window, or another browser.";
+    else if (e.message !== "signed out") { showLogin(); $("loginErr").textContent = "Signed in, but the site hit an error: " + e.message; }
+    return;
+  }
   $("login").classList.add("hidden"); $("app").classList.remove("hidden");
   loadStats();
 }

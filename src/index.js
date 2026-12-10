@@ -169,7 +169,9 @@ async function adminApi(request, env, url) {
 
   if (path === "/api/admin/login" && request.method === "POST") {
     const { key } = await request.json().catch(() => ({}));
-    if (!env.ADMIN_KEY || key !== env.ADMIN_KEY) return json({ error: "Wrong password" }, 401);
+    const expected = (env.ADMIN_KEY || "").trim();
+    if (!expected) return json({ error: "The admin password (ADMIN_KEY) isn't set on this Worker." }, 500);
+    if ((key || "").trim() !== expected) return json({ error: "Wrong password" }, 401);
     const v = await sha256("wedding-admin:" + env.ADMIN_KEY);
     return json({ ok: true }, 200, {
       "set-cookie": `wa_admin=${v}; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=2592000`,
