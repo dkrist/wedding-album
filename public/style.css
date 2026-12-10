@@ -71,3 +71,9 @@ table.guests th { font-size: 12px; text-transform: uppercase; color: var(--muted
 @media (max-width: 640px) {
   table.guests .hide-sm { display: none; }
 }
+
+/* password box with Show/Hide */
+.pw { position: relative; }
+.pw input { padding-right: 76px; }
+.pwToggle { position: absolute; right: 6px; top: 50%; transform: translateY(-50%); border: 0; background: #efe8dc;
+  color: var(--ink); font-size: 14px; font-weight: 600; padding: 7px 12px; border-radius: 8px; cursor: pointer; }

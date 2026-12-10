@@ -59,6 +59,11 @@ async function sha256(text) {
 }
 
 // The cookie holds a hash of the admin key, never the key itself
+// Ignore invisible characters (byte-order marks, zero-width spaces, non-breaking spaces) and outer spaces
+function cleanPw(s) {
+  return (s || "").toString().normalize("NFC").replace(/[\uFEFF\u200B-\u200D\u2060\u00A0]/g, "").trim();
+}
+
 async function isAdmin(request, env) {
   if (!env.ADMIN_KEY) return false;
   const c = cookie(request, "wa_admin");
@@ -169,9 +174,16 @@ async function adminApi(request, env, url) {
 
   if (path === "/api/admin/login" && request.method === "POST") {
     const { key } = await request.json().catch(() => ({}));
-    const expected = (env.ADMIN_KEY || "").trim();
+    const expected = cleanPw(env.ADMIN_KEY);
+    const given = cleanPw(key);
     if (!expected) return json({ error: "The admin password (ADMIN_KEY) isn't set on this Worker." }, 500);
-    if ((key || "").trim() !== expected) return json({ error: "Wrong password" }, 401);
+    if (given !== expected) {
+      const caseOnly = given.toLowerCase() === expected.toLowerCase();
+      // Visible only to you via `npx wrangler tail` — lengths, never the password itself
+      console.log(`Admin login mismatch: typed ${given.length} chars, saved password is ${expected.length} chars` +
+        `${caseOnly ? " (same letters, different capitals)" : ""}; raw secret length ${(env.ADMIN_KEY || "").length}`);
+      return json({ error: caseOnly ? "Wrong password — check Caps Lock (the capitals don't match)." : "Wrong password" }, 401);
+    }
     const v = await sha256("wedding-admin:" + env.ADMIN_KEY);
     return json({ ok: true }, 200, {
       "set-cookie": `wa_admin=${v}; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=2592000`,

@@ -15,7 +15,11 @@
   <div id="login" class="card hidden" style="max-width:420px;margin:60px auto">
     <h1>Album Admin</h1>
     <p class="sub">Enter the admin password.</p>
-    <input id="key" type="password" autocomplete="current-password" autocapitalize="off" autocorrect="off" spellcheck="false">
+    <div class="pw">
+      <input id="key" type="password" autocomplete="current-password" autocapitalize="off" autocorrect="off" spellcheck="false">
+      <button type="button" id="showPw" class="pwToggle" aria-label="Show password">Show</button>
+    </div>
+    <p id="capsWarn" class="muted hidden" style="margin:6px 0 0">⇪ Caps Lock is on</p>
     <p id="loginErr" class="err"></p>
     <button class="btn big" id="loginBtn">Sign in</button>
   </div>
@@ -131,6 +135,16 @@ $("loginBtn").onclick = async () => {
   catch (e) { $("loginErr").textContent = e.message; }
 };
 $("key").onkeydown = (e) => e.key === "Enter" && $("loginBtn").click();
+$("showPw").onclick = () => {
+  const show = $("key").type === "password";
+  $("key").type = show ? "text" : "password";
+  $("showPw").textContent = show ? "Hide" : "Show";
+  $("showPw").setAttribute("aria-label", show ? "Hide password" : "Show password");
+  $("key").focus();
+};
+["keydown", "keyup"].forEach((ev) => $("key").addEventListener(ev, (e) => {
+  if (e.getModifierState) $("capsWarn").classList.toggle("hidden", !e.getModifierState("CapsLock"));
+}));
 $("logout").onclick = async () => { await fetch("/api/admin/logout"); showLogin(); };
 
 async function start(fromLogin) {
